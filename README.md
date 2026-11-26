@@ -2,6 +2,8 @@
 
 A solar PV forecast for Home Assistant that learns from your own inverter data. It pulls several weather models from Open-Meteo, turns each one into a PV estimate per array with pvlib, corrects each estimate with what your panels actually produced, and publishes the ensemble to Home Assistant in the same format as the Solcast integration, so EMHASS and existing cards can read it without changes.
 
+There is no write-up of RoofCast yet. It grew out of the home setup in [this post on solar and batteries](https://everythingpatched.com/posts/energy-dashboard/).
+
 It runs as a small Python program next to Home Assistant (a container, a VM, a Raspberry Pi), started by systemd timers, as a Docker container or as a Home Assistant add-on. It is not a custom integration.
 
 ## Why
