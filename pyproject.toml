@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 knmi = ["eccodes>=1.7"]
-test = ["pytest>=8"]
+test = ["pytest>=8", "Jinja2>=3.1"]
 
 [project.scripts]
 roofcast = "roofcast.cli:main"

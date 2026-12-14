@@ -18,6 +18,7 @@ CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Pyt
 | Path | What it holds |
 | --- | --- |
 | `src/roofcast/` | The engine and the `roofcast` command (`cli.py`, `config.py`, `engine.py`, `ha.py`, `horizon.py`, `knmi.py`) |
+| `src/roofcast/poll.py` | HTTP listener, hourly statistics store and forecast snapshots for Docker polling |
 | `tests/` | The offline test suite |
 | `roofcast.example.yaml` | The example config, with comments |
 | `deploy/systemd/` | The `roofcast-run`, `roofcast-learn` and `roofcast-knmi` services and timers, and `roofcast.env.example` |
@@ -25,6 +26,7 @@ CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Pyt
 | `Dockerfile` | The Docker image (`--build-arg EXTRAS=knmi` for the nowcast) |
 | `addon/` | The Home Assistant add-on (`config.yaml`, `DOCS.md`, its own `Dockerfile` and `run.sh`) |
 | `repository.yaml` | Makes this repository an add-on repository |
+| `ha/poll.yaml` | Home Assistant REST commands and trigger-based template sensors for polling |
 | `ha/pv_forecast.yaml` | Example Home Assistant package (forecast switch, freshness sensor, EMHASS REST command) |
 
 The optional extras in `pyproject.toml` are `knmi` (eccodes) and `test` (pytest).

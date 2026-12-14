@@ -48,7 +48,7 @@ How each part works: [docs/GUIDE.md](docs/GUIDE.md#how-it-works).
 
 - Python 3.11 or newer. There is no PyPI package: install from a clone of this repository.
 - Home Assistant, with one power sensor (W or kW, `state_class: measurement`) per array. Energy sensors (kWh) do not work.
-- A Home Assistant long-lived token in `HA_TOKEN`, except with the add-on.
+- Direct publishing uses a long-lived access token from an HA administrator in `HA_TOKEN` (the add-on uses the Supervisor). [Docker polling](docs/GUIDE.md#docker-polling) works without giving RoofCast a Home Assistant token.
 - For the optional KNMI nowcast: eccodes and a free API key from the KNMI Data Platform.
 
 ### Outside Europe
@@ -58,14 +58,14 @@ The default models suit Europe. Elsewhere, drop `knmi_harmonie_arome_europe` and
 ## Install
 
 1. As a Home Assistant add-on (Home Assistant OS): add `https://github.com/JustAnotherPU/roofcast` as an add-on repository (Settings > Add-ons > Add-on store > Repositories), install RoofCast and follow its Documentation tab. No token needed. The KNMI nowcast is not included in the add-on.
-2. With Docker: build the image and run it with your config and token. It runs `run` every 15 minutes and `learn` at 01:30 UTC.
+2. Build the Docker image and choose [polling](docs/GUIDE.md#docker-polling) or direct publishing with a token. It runs `run` every 15 minutes and `learn` at 01:30 UTC.
 3. With systemd: install into a venv and enable `roofcast-run.timer` and `roofcast-learn.timer`.
 
 Full commands, and how to try it next to your current forecast: [guide](docs/GUIDE.md#install).
 
 ## Configuration
 
-Everything is in `roofcast.example.yaml`, with comments. The HA token is read from the `HA_TOKEN` environment variable, never from the file.
+Everything is in `roofcast.example.yaml`, with comments. For direct publishing, keep the HA token in the `HA_TOKEN` environment variable.
 
 | Key | What it sets |
 | --- | --- |
@@ -77,14 +77,17 @@ Everything is in `roofcast.example.yaml`, with comments. The HA token is read fr
 | `curtailment` | Battery SoC and grid sensors, to drop hours a full battery may have throttled |
 | `curtailment.clip_limit_kw` | Optional, for an array larger than its inverter |
 | `compare` | Other forecasts to archive and score |
-| `home_assistant.url` | Default `http://homeassistant.local:8123`; an IP address is more reliable |
+| `home_assistant.mode` | `push` (default) or `poll` with the Docker scheduler |
+| `home_assistant.url` | HA address for push, defaults to `http://homeassistant.local:8123` |
 | `models` | The weather models |
 
 What each key does in detail: [guide](docs/GUIDE.md#configuration).
 
 ## Home Assistant and EMHASS
 
-Two sensors are published: `sensor.pv_forecast_today` (with `detailedForecast` in Solcast keys) and `sensor.pv_forecast_tomorrow`. They disappear after an HA restart until the next run (at most 15 minutes). The attributes of `sensor.pv_forecast_today` are about 21 KB with two arrays, above the 16 KB the recorder accepts. Exclude both sensors:
+With [Docker polling](docs/GUIDE.md#docker-polling), HA creates two template sensors and splits the curve by day. See the guide for the EMHASS changes.
+
+Direct publishing creates `sensor.pv_forecast_today` (with `detailedForecast` in Solcast keys) and `sensor.pv_forecast_tomorrow`. They disappear after an HA restart until the next run (at most 15 minutes). The attributes of `sensor.pv_forecast_today` are about 21 KB with two arrays, above the 16 KB the recorder accepts. Exclude both sensors from Recorder.
 
 ```yaml
 recorder:

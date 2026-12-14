@@ -100,21 +100,69 @@ sudo systemd-run --pipe --wait --quiet --uid=roofcast --gid=roofcast \
 
 ### Docker
 
-The image runs the same schedule as the systemd timers: `run` every 15 minutes, `learn` at 01:30 UTC with up to three retries, and `knmi` if it is enabled in the config. On first start it runs `learn` before anything else, so the first published forecast is already calibrated on your history.
+The image runs the same schedule as the systemd timers: `run` every 15 minutes, `learn` at 01:30 UTC with up to three retries, and `knmi` if it is enabled in the config. On first start it attempts `learn` before the first forecast. Build the image and edit the config for either mode.
 
 ```sh
 git clone <this repository> roofcast && cd roofcast
 docker build -t roofcast .                       # add --build-arg EXTRAS=knmi for the nowcast
 mkdir -p config data && cp roofcast.example.yaml config/config.yaml   # edit it, set data_dir: /data
+```
+
+The container runs as uid 1000, so the `data` folder must be writable by that user. For [Docker polling](#docker-polling), skip to the next section. For direct publishing, start the container with an HA token.
+
+```sh
 echo 'HA_TOKEN=paste-a-home-assistant-long-lived-token-here' > roofcast.env && chmod 600 roofcast.env
 docker run -d --name roofcast --restart unless-stopped --env-file roofcast.env \
   -v "$PWD/config:/config:ro" -v "$PWD/data:/data" roofcast
 docker logs -f roofcast
 ```
 
-The container runs as uid 1000, so the `data` folder must be writable by that user. Any argument runs that one command instead of the schedule, for example `docker run --rm --env-file roofcast.env -v "$PWD/config:/config:ro" -v "$PWD/data:/data" roofcast horizon`.
+Any argument runs that one command instead of the schedule, for example `docker run --rm --env-file roofcast.env -v "$PWD/config:/config:ro" -v "$PWD/data:/data" roofcast horizon`.
 
 To try it without touching what EMHASS uses, publish under other names (`publish.today`, `publish.tomorrow`), list your current forecast under `compare`, and read the `*_wmape_7d` attributes after a few days.
+
+### Docker polling
+
+With `home_assistant.mode: poll`, Home Assistant (HA) sends hourly means for calibration and fetches forecasts. RoofCast makes no calls to HA and needs no HA token. Only the Docker scheduler runs the listener. Direct publishing (`push`) remains the default.
+
+1. Use [HA 2025.6](https://www.home-assistant.io/blog/2025/06/11/release-20256/) or newer for `recorder.get_statistics`. Build the image as above. Set `data_dir: /data` and change `mode` to `poll` under `home_assistant`. Disable `knmi.enabled` and leave `compare` empty. Both need extra reads from HA.
+2. Choose a private network below. The listener binds to `0.0.0.0:8080` in the container. **Never run RoofCast with `--network host` or expose this port to the LAN or internet.** By default anyone who can reach it can read forecasts and overwrite measurements.
+3. Merge [ha/poll.yaml](../ha/poll.yaml) into HA's `configuration.yaml`, keeping one `rest_command` and one `template` section. Match the time zone, `history_days` (default 150), every `actual_entity` and both curtailment IDs if used. Check the configuration, then reload REST commands and template entities or restart HA.
+4. Fire `roofcast_refresh` in Developer tools > Events or wait for the next poll. Without a saved calibration the scheduler waits up to 30 minutes for recent PV data, then tries to learn from the available history. If learning fails, scheduled runs can publish uncalibrated forecasts. Check the container logs and look for `sensor.roofcast_today` and `sensor.roofcast_tomorrow` under Entities.
+
+#### Network and access
+
+If HA runs directly on the Docker host or uses its host network, publish to loopback with [Docker Engine 28 or newer](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Older versions could expose loopback ports to other machines on the same network.
+
+```sh
+docker network create roofcast
+docker run -d --name roofcast --network roofcast --restart unless-stopped \
+  -p 127.0.0.1:8124:8080 -v "$PWD/config:/config:ro" -v "$PWD/data:/data" roofcast
+docker logs -f roofcast
+```
+
+If HA runs on a Docker bridge, put both containers on a dedicated bridge, omit `-p`, and replace `http://127.0.0.1:8124` with `http://roofcast:8080` in both REST commands.
+
+For optional authentication, generate a separate random ASCII token (e.g. `openssl rand -hex 32`). Set `home_assistant.poll_token_file` to a mounted file containing only the token, or set `home_assistant.poll_token_env` to the name of a container environment variable containing it. If configured, a missing or empty token prevents startup. Store the complete header value in HA's `secrets.yaml` as `roofcast_auth: "Bearer <same token>"`. Add the following header alongside `url` in **both** [REST commands](https://www.home-assistant.io/integrations/rest_command/).
+
+```yaml
+headers:
+  Authorization: !secret roofcast_auth
+```
+
+For example, set `poll_token_file: /run/secrets/poll_token` under `home_assistant` and add `-v "$PWD/poll_token:/run/secrets/poll_token:ro"` before the image name in `docker run`. Keep the file readable by uid 1000 only. Check the authentication status in the startup log. Keep the network private even with authentication. HTTP carries the token in clear text.
+
+#### How HA updates the sensors
+
+The trigger-based template fetches `GET /forecast` every five minutes. Before the first forecast, HTTP 503 includes `needs_history` to indicate whether recent PV data is missing. After that, HA gets the last complete `forecast.json` with `today` and `tomorrow` (each with `state` and `attributes`). Check `generated_at` for freshness. Polls make no extra weather requests. [Open-Meteo's free API](https://open-meteo.com/en/pricing) needs no key for non-commercial use.
+
+HA sends the full history in batches, oldest first, on first setup, daily at 01:15 UTC and on the `roofcast_refresh` event. Fire it after a long outage or a sensor change. Hourly updates cover the last two days, or the full window when `needs_history` is true (no recent PV data, even with a cached forecast). Lower `batch_days` for many sensors to stay within HA's template size limit.
+
+`POST /statistics` accepts up to 2 MiB of JSON from `recorder.get_statistics` (`period: hour`, `types: [mean]`) for configured IDs only. Use ISO timestamps with offsets, one hour apart, starting on a UTC hour. Missing or null means are skipped. Overlapping batches update matching hours in `statistics.db`.
+
+The template names the entities independently of `publish.today` and `publish.tomorrow`. It uses `today.attributes.daily` (P10, P50 and P90 in kWh by local date) and splits `detailedForecast` by local day to stay within Recorder's attribute limit. At midnight it can use the next two days of a fresh three-day forecast. The full curve remains in the HTTP response. The example requires at least three successful models and a forecast less than an hour old. Adjust the model threshold if you use fewer models.
+
+To adapt [ha/pv_forecast.yaml](../ha/pv_forecast.yaml) for EMHASS, replace `sensor.pv_forecast_today` throughout with `sensor.roofcast_today`. Change `[[src], fallback]` to `[[src, 'sensor.roofcast_tomorrow'], fallback]` so the payload joins both days.
 
 ### Home Assistant add-on
 
@@ -135,11 +183,11 @@ Everything is in `roofcast.example.yaml`, with comments. The parts that matter m
 - `home_assistant.url`: the default is `http://homeassistant.local:8123`. A systemd service on a headless host, or a Docker container, may not be able to resolve `.local` names, so an IP address is more reliable. The add-on uses `http://supervisor/core` instead and doesn't need this.
 - `models`: two of the defaults only have their own data for Europe. Outside Europe, `knmi_harmonie_arome_europe` returns no data, so it never gets a calibration: the `models` attribute shows it as `no calibration` (`failed` until the first successful `learn`) and the other models still publish. `dmi_seamless` returns the same values as ECMWF IFS there, so the ensemble gets IFS twice, next to `ecmwf_ifs025`. Drop both there.
 
-The HA token is read from the `HA_TOKEN` environment variable, never from the file. `actual_entity` must be a power sensor (W or kW) with `state_class: measurement`, so that HA keeps long-term statistics for it: learning reads the hourly mean from those statistics. Energy sensors (`state_class: total_increasing`, kWh) do not work, because they have no mean. `learn` then finds no usable hours and exits with an error instead of writing a calibration.
+Direct publishing reads the HA token from the `HA_TOKEN` environment variable. `actual_entity` must be a power sensor (W or kW) with `state_class: measurement`, so that HA keeps long-term statistics for it: learning reads the hourly mean from those statistics. Energy sensors (`state_class: total_increasing`, kWh) do not work, because they have no mean. `learn` then finds no usable hours and exits with an error instead of writing a calibration.
 
 ## Home Assistant and EMHASS
 
-Two sensors are published (names configurable):
+Direct publishing creates two sensors (names configurable). For template sensors and their EMHASS setup see [Docker polling](#docker-polling).
 
 - `sensor.pv_forecast_today`: state = P50 kWh today. Attributes: `p10`, `p25`, `p90`, `detailedForecast` (30-min slots for today and the next two days, Solcast keys `period_start`, `pv_estimate`, `pv_estimate10`, `pv_estimate90`, plus `pv_estimate25`, values in kW), `per_array` (hourly P50 per array, adds up to the total), `models_ok`, `models`, `generated_at`, `level_factor`, `knmi`, `band_coverage`, and accuracy stats such as `ensemble_wmape_30d`.
 
@@ -167,7 +215,7 @@ Every night `learn` compares each day's actual production with the last forecast
 
 ## Database size
 
-Everything goes into `data_dir/roofcast.db`. With 8 models and a run every 15 minutes, the per-model archive (table `nwp`) grows by about 10 MB a day. `learn` deletes rows older than 35 days except the short-lead ones (up to 1 h ahead), which the outage filter needs for the whole history. Expect roughly 350 MB for the rolling window plus under 1 MB a day for what is kept, including table `out`. These figures are estimates. SQLite does not shrink the file by itself; run `sqlite3 roofcast.db VACUUM` now and then if disk space matters.
+The forecast archive goes into `data_dir/roofcast.db`. With 8 models and a run every 15 minutes, the per-model archive (table `nwp`) grows by about 10 MB a day. `learn` deletes rows older than 35 days except the short-lead ones (up to 1 h ahead), which the outage filter needs for the whole history. Expect roughly 350 MB for the rolling window plus under 1 MB a day for what is kept, including table `out`. These figures are estimates. SQLite does not shrink the file by itself; run `sqlite3 roofcast.db VACUUM` now and then if disk space matters.
 
 ## KNMI nowcast (optional)
 

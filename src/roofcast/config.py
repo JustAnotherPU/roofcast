@@ -1,8 +1,9 @@
-"""Load and validate config.yaml. Secrets never live in the file: they come from environment variables."""
+"""Load and validate config.yaml. Secrets come from the environment or a mounted secret file."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -69,6 +70,9 @@ class Config:
     knmi_enabled: bool = False
     knmi_key_env: str = 'KNMI_API_KEY'
     knmi_max_age_s: int = 3600
+    ha_mode: str = 'push'
+    poll_token_env: str | None = None
+    poll_token_file: str | None = None
 
     @property
     def total_kwp(self) -> float:
@@ -87,6 +91,20 @@ class Config:
         if not tok:
             raise ConfigError(f'environment variable {self.ha_token_env} is empty (Home Assistant long-lived token)')
         return tok
+
+    def poll_token(self) -> str | None:
+        if self.poll_token_file is not None:
+            try:
+                token = Path(self.poll_token_file).read_text(encoding='ascii').strip()
+            except (OSError, UnicodeError) as e:
+                raise ConfigError('cannot read home_assistant.poll_token_file as ASCII') from e
+        elif self.poll_token_env is not None:
+            token = os.environ.get(self.poll_token_env, '').strip()
+        else:
+            return None
+        if not token or not token.isascii() or not token.isprintable() or ' ' in token:
+            raise ConfigError('poll authentication needs a non-empty ASCII bearer token without spaces')
+        return token
 
     def knmi_key(self) -> str:
         key = os.environ.get(self.knmi_key_env, '').strip()
@@ -164,7 +182,24 @@ def parse(raw: dict) -> Config:
     models = raw.get('models') or list(DEFAULT_MODELS)
     if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
         raise ConfigError('models must be a list of Open-Meteo model names')
+    mode = ha.get('mode', 'push')
+    if mode not in ('push', 'poll'):
+        raise ConfigError('home_assistant.mode must be push or poll')
+    if 'poll_token_env' in ha and (not isinstance(ha['poll_token_env'], str) or not ha['poll_token_env'].isidentifier()):
+        raise ConfigError('home_assistant.poll_token_env must name an environment variable')
+    if 'poll_token_file' in ha:
+        if not isinstance(ha['poll_token_file'], str) or not ha['poll_token_file'].strip():
+            raise ConfigError('home_assistant.poll_token_file must name a file')
+        if 'poll_token_env' in ha:
+            raise ConfigError('choose either poll_token_file or poll_token_env')
+    if mode == 'poll' and pub.get('today', 'sensor.pv_forecast_today') == pub.get('tomorrow', 'sensor.pv_forecast_tomorrow'):
+        raise ConfigError('poll mode needs distinct today and tomorrow sensor names')
+    if mode == 'poll' and (knmi.get('enabled') or cmp_.get('solcast_entities') or cmp_.get('open_meteo_entities')):
+        raise ConfigError('poll mode cannot read HA history for KNMI or compare sensors')
     return Config(
+        ha_mode=mode,
+        poll_token_env=ha.get('poll_token_env'),
+        poll_token_file=ha.get('poll_token_file'),
         latitude=_num(loc, 'latitude', 'location', -90, 90),
         longitude=_num(loc, 'longitude', 'location', -180, 180),
         altitude=_num(loc, 'altitude', 'location', -500, 9000, default=0),
