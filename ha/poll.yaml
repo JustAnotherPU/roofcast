@@ -1,0 +1,91 @@
+# HA on the Docker host (tested on HA Core 2026.12.2). See docs/GUIDE.md for networking and authentication.
+rest_command:
+  roofcast_forecast:
+    url: http://127.0.0.1:8124/forecast
+    timeout: 5
+  roofcast_statistics:
+    url: http://127.0.0.1:8124/statistics
+    method: post
+    content_type: application/json
+    payload: "{{ measurements | to_json }}"
+
+# Match the IDs, history_days and timezone in RoofCast. Include SoC and grid if curtailment is enabled.
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: /5
+      - trigger: event
+        event_type: roofcast_refresh
+    actions:
+      - action: rest_command.roofcast_forecast
+        response_variable: forecast
+        continue_on_error: true
+      - variables:
+          history_days: 150
+          batch_days: 15
+          status: "{{ forecast.status if forecast is defined else 0 }}"
+          report: "{{ forecast.content if forecast is defined and forecast.content is mapping else {} }}"
+          attrs: "{{ report.get('today', {}).get('attributes', {}) }}"
+          generated: "{{ as_timestamp(attrs.get('generated_at'), 0) }}"
+          fresh: "{{ status == 200 and 0 <= as_timestamp(now()) - generated < 3600 and attrs.get('models_ok', 0) >= 3 }}"
+          today: "{{ attrs.get('daily', {}).get(now().date() | string, {}) }}"
+          tomorrow: "{{ attrs.get('daily', {}).get((now().date() + timedelta(days=1)) | string, {}) }}"
+          # Repair gaps before the nightly 01:30 UTC calibration, or on demand after an outage.
+          backfill: >-
+            {{ trigger.platform == 'event'
+               or (report.get('needs_history', status == 503) and (status == 503 or utcnow().minute == 15))
+               or (utcnow().hour == 1 and utcnow().minute == 15) }}
+      - if: "{{ status in [200, 503] and (backfill or utcnow().minute == 15) }}"
+        then:
+          - variables:
+              days: "{{ history_days if backfill else 2 }}"
+              batches: "{{ (days / batch_days) | round(0, 'ceil') | int }}"
+          # Oldest first. The first calibration can start when recent PV measurements arrive.
+          - repeat:
+              count: "{{ batches }}"
+              sequence:
+                - variables:
+                    readings: {}
+                - action: recorder.get_statistics
+                  continue_on_error: true
+                  data:
+                    statistic_ids:
+                      - sensor.inverter_pv1_power
+                      - sensor.inverter_pv2_power
+                    period: hour
+                    types: [mean]
+                    start_time: "{{ utcnow() - timedelta(days=[days, (batches - repeat.index + 1) * batch_days] | min) }}"
+                    end_time: "{{ utcnow() - timedelta(days=(batches - repeat.index) * batch_days) }}"
+                  response_variable: readings
+                - if: "{{ readings is mapping and readings.get('statistics', {}) | length > 0 }}"
+                  then:
+                    - action: rest_command.roofcast_statistics
+                      data:
+                        measurements: "{{ readings }}"
+                      continue_on_error: true
+    sensor:
+      - name: RoofCast Today
+        unique_id: roofcast_today
+        device_class: energy
+        unit_of_measurement: kWh
+        availability: "{{ fresh and today.get('p50') is number }}"
+        state: "{{ today.get('p50') }}"
+        attributes:
+          generated_at: "{{ attrs.get('generated_at') }}"
+          models_ok: "{{ attrs.get('models_ok') }}"
+          calibration_hours: "{{ attrs.get('calibration_hours') }}"
+          p10: "{{ today.get('p10') }}"
+          p90: "{{ today.get('p90') }}"
+          # Split by local calendar day to keep each attribute set below Recorder's 16 KiB limit.
+          detailedForecast: "{{ attrs.get('detailedForecast', []) | selectattr('period_start', 'match', now().date() | string) | list }}"
+      - name: RoofCast Tomorrow
+        unique_id: roofcast_tomorrow
+        device_class: energy
+        unit_of_measurement: kWh
+        availability: "{{ fresh and tomorrow.get('p50') is number }}"
+        state: "{{ tomorrow.get('p50') }}"
+        attributes:
+          generated_at: "{{ attrs.get('generated_at') }}"
+          p10: "{{ tomorrow.get('p10') }}"
+          p90: "{{ tomorrow.get('p90') }}"
+          detailedForecast: "{{ attrs.get('detailedForecast', []) | selectattr('period_start', 'match', (now().date() + timedelta(days=1)) | string) | list }}"

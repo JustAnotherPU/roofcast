@@ -7,6 +7,7 @@ data/
 *.grb2
 cache/
 calibration.json
+forecast.json
 horizon.json
 horizon.json.bak-*
 # local config and secrets

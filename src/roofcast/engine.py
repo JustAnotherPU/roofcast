@@ -169,8 +169,12 @@ class Engine:
     @property
     def ha(self):
         if self._ha is None:
-            from .ha import HomeAssistant
-            self._ha = HomeAssistant(self.cfg.ha_url, self.cfg.ha_token())
+            if self.cfg.ha_mode == 'poll':
+                from .poll import PollStore
+                self._ha = PollStore(self.cfg)
+            else:
+                from .ha import HomeAssistant
+                self._ha = HomeAssistant(self.cfg.ha_url, self.cfg.ha_token())
         return self._ha
 
     def now(self) -> pd.Timestamp:
@@ -663,7 +667,7 @@ class Engine:
                 log('KNMI correction failed, curve left as is:', e)
         detailed = detailed_forecast(Q, d0, d3, self.tz)
         per = self.per_array_split(per_array, Q, d0, d2)
-        qs = self.quality_summary(c)
+        extra = self.quality_summary(c)
         c.close()
         loc = Q.tz_convert(self.tz)
         day = loc.index.normalize()
@@ -671,6 +675,10 @@ class Engine:
         def dsum(d, k):
             return round(float(loc[k][day == d].sum()), 2)
 
+        if cfg.ha_mode == 'poll':
+            # A fresh snapshot can straddle local midnight before the next scheduled run.
+            extra['daily'] = {d.date().isoformat(): {k: dsum(d, k) for k in ('p10', 'p50', 'p90')}
+                              for d in (d0, d1, d2) if (day == d).any()}
         common = {'unit_of_measurement': 'kWh', 'device_class': 'energy', 'icon': 'mdi:solar-power-variant',
                   'generated_at': now.isoformat(), 'models_ok': sum(1 for v in status.values() if v == 'ok'), 'models': status,
                   'calibration': cal.get('generated'), 'calibration_hours': cal.get('n_hours', 0),
@@ -678,7 +686,7 @@ class Engine:
                   'band_coverage': cal.get('coverage') or {}}
         self.ha.set_state(cfg.sensor_today, dsum(d0, 'p50'), {
             **common, 'friendly_name': 'PV forecast today (P50)', 'p10': dsum(d0, 'p10'), 'p25': dsum(d0, 'p25'),
-            'p90': dsum(d0, 'p90'), 'detailedForecast': detailed, **({'per_array': per} if per else {}), **qs})
+            'p90': dsum(d0, 'p90'), 'detailedForecast': detailed, **({'per_array': per} if per else {}), **extra})
         self.ha.set_state(cfg.sensor_tomorrow, dsum(d1, 'p50'), {
             **common, 'friendly_name': 'PV forecast tomorrow (P50)', 'p10': dsum(d1, 'p10'), 'p25': dsum(d1, 'p25'),
             'p90': dsum(d1, 'p90'), 'day_after_tomorrow_p50': dsum(d2, 'p50')})

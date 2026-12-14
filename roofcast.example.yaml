@@ -1,4 +1,4 @@
-# Copy to config.yaml and edit. Secrets are NOT stored here: they come from environment variables.
+# Copy to config.yaml and edit. Keep secret values outside this file.
 
 location:
   latitude: 52.37        # placeholder: Amsterdam city centre. Use your own roof.
@@ -33,9 +33,13 @@ inverter_ac_limit_kw: 8.0   # total AC limit, the forecast is clipped to it
 # pv_cap_kw: 10.0           # hourly value above this = sensor glitch (default: total kWp)
 
 home_assistant:
+  mode: push                # or poll (Docker scheduler only, see ha/poll.yaml and docs/GUIDE.md)
   url: http://homeassistant.local:8123
-  token_env: HA_TOKEN       # long-lived access token is read from this environment variable
+  token_env: HA_TOKEN       # push reads the HA long-lived token from this environment variable
+  # poll_token_env: ROOFCAST_POLL_TOKEN  # optional separate bearer token for both poll endpoints
+  # poll_token_file: /run/secrets/poll_token  # use a mounted file instead of poll_token_env
 
+# HA entity IDs for push. In poll mode the template in ha/poll.yaml names the sensors.
 publish:
   today: sensor.pv_forecast_today
   tomorrow: sensor.pv_forecast_tomorrow
