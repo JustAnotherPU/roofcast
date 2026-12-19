@@ -90,3 +90,7 @@ knmi:
   enabled: false            # Benelux only. Needs the [knmi] extra and a KNMI Data Platform key.
   api_key_env: KNMI_API_KEY
   max_age_s: 3600
+
+dwd:
+  enabled: false            # DWD satellite observations via Open-Meteo (Europe and Africa). No key needed.
+  publish: false            # Try `roofcast dwd --score` first. Turn KNMI off before publishing.

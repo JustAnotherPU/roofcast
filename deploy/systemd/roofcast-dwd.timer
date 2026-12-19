@@ -1,0 +1,9 @@
+[Unit]
+Description=roofcast DWD satellite correction every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:02,17,32,47:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

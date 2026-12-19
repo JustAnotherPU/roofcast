@@ -10,4 +10,4 @@ Runs RoofCast inside Home Assistant OS on the same schedule as the systemd timer
 
 The configuration options are described in the [README](https://github.com/JustAnotherPU/roofcast#configuration). To try RoofCast without touching what EMHASS uses, publish under other sensor names (`publish.today`, `publish.tomorrow`) and list your current forecast under `compare`.
 
-The KNMI nowcast is not included in the add-on.
+The KNMI nowcast is not included in the add-on. Add-on version 0.1.1 also predates the [DWD satellite correction via Open-Meteo](https://github.com/JustAnotherPU/roofcast/blob/main/docs/GUIDE.md#dwd-satellite-observations-optional) and ignores `dwd` settings. Once you have a release that includes DWD, set `dwd.enabled: true` in `config.yaml` and restart the add-on to collect data every 15 minutes. Leave `dwd.publish: false` to keep the published forecast unchanged.

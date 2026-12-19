@@ -40,7 +40,7 @@ Solcast and the stock Open-Meteo integration model each roof face as an unshaded
 | Uncertainty | P10, P25, P50 and P90 from past daily actual / forecast ratios |
 | Clean learning | Hours where the measurement is wrong are left out |
 | Archive | Everything in SQLite, optionally with Solcast and Open-Meteo forecasts for comparison |
-| Nowcast | Optional KNMI satellite nowcast for the next 1 to 3 hours (Benelux only) |
+| Next 1 to 3 hours | Optional KNMI nowcast (Benelux) or [DWD satellite observations via Open-Meteo](docs/GUIDE.md#dwd-satellite-observations-optional) (Europe and Africa) |
 
 How each part works: [docs/GUIDE.md](docs/GUIDE.md#how-it-works).
 
@@ -77,6 +77,7 @@ Everything is in `roofcast.example.yaml`, with comments. The HA token is read fr
 | `curtailment` | Battery SoC and grid sensors, to drop hours a full battery may have throttled |
 | `curtailment.clip_limit_kw` | Optional, for an array larger than its inverter |
 | `compare` | Other forecasts to archive and score |
+| `dwd` | Set `enabled: true` to score the satellite correction before deciding whether to publish it |
 | `home_assistant.url` | Default `http://homeassistant.local:8123`; an IP address is more reliable |
 | `models` | The weather models |
 

@@ -11,16 +11,18 @@ pytest
 
 The tests run offline (network access fails them).
 
+The [DWD fixture](../tests/fixtures/dwd_nicosia.json) records the [live query for central Nicosia](https://satellite-api.open-meteo.com/v1/archive?latitude=35.17&longitude=33.38&hourly=shortwave_radiation,shortwave_radiation_clear_sky&models=dwd_sis_europe_africa_v4&temporal_resolution=native&past_hours=2&forecast_hours=1&timezone=UTC) on 19 December 2026. It preserves the trailing nulls seen at fetch time. Data from [Open-Meteo and DWD](https://open-meteo.com/en/docs/satellite-radiation-api) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Python 3.11 and 3.12: it installs `.[test]`, checks the example config with `roofcast -c roofcast.example.yaml check`, runs the self-test `roofcast test`, then `python -m pytest -q`.
 
 ## Layout
 
 | Path | What it holds |
 | --- | --- |
-| `src/roofcast/` | The engine and the `roofcast` command (`cli.py`, `config.py`, `engine.py`, `ha.py`, `horizon.py`, `knmi.py`) |
+| `src/roofcast/` | The engine and the `roofcast` command (`cli.py`, `config.py`, `engine.py`, `ha.py`, `horizon.py`, `knmi.py`, `dwd.py`, `nowcast.py`) |
 | `tests/` | The offline test suite |
 | `roofcast.example.yaml` | The example config, with comments |
-| `deploy/systemd/` | The `roofcast-run`, `roofcast-learn` and `roofcast-knmi` services and timers, and `roofcast.env.example` |
+| `deploy/systemd/` | The `roofcast-run`, `roofcast-learn`, `roofcast-knmi` and `roofcast-dwd` services and timers, and `roofcast.env.example` |
 | `deploy/docker/scheduler.py` | Container entry point: the schedule of the systemd timers, without systemd |
 | `Dockerfile` | The Docker image (`--build-arg EXTRAS=knmi` for the nowcast) |
 | `addon/` | The Home Assistant add-on (`config.yaml`, `DOCS.md`, its own `Dockerfile` and `run.sh`) |

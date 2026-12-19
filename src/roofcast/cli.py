@@ -1,4 +1,4 @@
-"""Command line: roofcast {run,learn,horizon,test,knmi}."""
+"""Command line: roofcast {run,learn,horizon,test,check,knmi,dwd}."""
 from __future__ import annotations
 
 import argparse
@@ -42,8 +42,10 @@ def main(argv=None) -> int:
     h.add_argument('--write', action='store_true', help='write horizon.json (needs >= 15 clear days)')
     sub.add_parser('test', help='offline self-test of the level factor')
     sub.add_parser('check', help='validate the config file and exit')
-    k = sub.add_parser('knmi', help='optional KNMI satellite nowcast (Benelux only)')
-    k.add_argument('--score', action='store_true', help='print the shadow-mode score instead of fetching')
+    for cmd, desc in [('knmi', 'optional KNMI satellite nowcast (Benelux only)'),
+                      ('dwd', 'optional DWD satellite observations via Open-Meteo (Europe and Africa)')]:
+        sat = sub.add_parser(cmd, help=desc)
+        sat.add_argument('--score', action='store_true', help='print the shadow-mode score instead of fetching')
     a = p.parse_args(argv)
     if a.cmd == 'test':
         return selftest()
@@ -66,14 +68,18 @@ def main(argv=None) -> int:
         if a.cmd == 'horizon':
             from . import horizon
             return horizon.main(eng, write=a.write)
-        if a.cmd == 'knmi':
-            from . import knmi
+        if a.cmd in ('knmi', 'dwd'):
             if a.score:
-                print(knmi.score(eng.db_path))
+                from . import nowcast
+                print(nowcast.score(eng.db_path, a.cmd))
                 return 0
-            if not cfg.knmi_enabled:
-                print('knmi.enabled is false in the config, nothing to do')
+            if not getattr(cfg, f'{a.cmd}_enabled'):
+                print(f'{a.cmd}.enabled is false in the config, nothing to do')
                 return 0
+            if a.cmd == 'dwd':
+                from . import dwd
+                return dwd.main(eng)
+            from . import knmi
             return knmi.main(eng)
     except ConfigError as e:
         print('config error:', e, file=sys.stderr)

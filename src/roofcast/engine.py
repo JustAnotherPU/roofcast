@@ -656,11 +656,15 @@ class Engine:
             log('snapshot of the compare entities failed:', e)
         c.commit()
         knmi = {'enabled': cfg.knmi_enabled, 'hours_corrected': 0}
-        if cfg.knmi_enabled:      # applied to the PUBLISHED curve only; table out stays raw, so no feedback loop
+        # Only the published curve changes. The archive stays raw, so there is no feedback loop.
+        dwd = {'enabled': cfg.dwd_enabled, 'publish': cfg.dwd_publish, 'hours_corrected': 0}
+        if cfg.knmi_enabled or cfg.dwd_publish:
+            # Only use the latest DWD cycle, even if a scheduled fetch was missed.
+            provider, status_attr, max_age = ('knmi', knmi, cfg.knmi_max_age_s) if cfg.knmi_enabled else ('dwd', dwd, 900)
             try:
-                knmi.update(self.apply_knmi(c, Q, issue, now))
+                status_attr.update(self.apply_nowcast(c, Q, issue, now, provider, max_age))
             except Exception as e:
-                log('KNMI correction failed, curve left as is:', e)
+                log(provider.upper(), 'correction failed:', e)
         detailed = detailed_forecast(Q, d0, d3, self.tz)
         per = self.per_array_split(per_array, Q, d0, d2)
         qs = self.quality_summary(c)
@@ -676,6 +680,8 @@ class Engine:
                   'calibration': cal.get('generated'), 'calibration_hours': cal.get('n_hours', 0),
                   'level_factor': cal.get('level') or {'k': 1.0}, 'quantiles_fallback': bool(q.get('fallback')), 'knmi': knmi,
                   'band_coverage': cal.get('coverage') or {}}
+        if cfg.dwd_enabled:
+            common['dwd'] = dwd
         self.ha.set_state(cfg.sensor_today, dsum(d0, 'p50'), {
             **common, 'friendly_name': 'PV forecast today (P50)', 'p10': dsum(d0, 'p10'), 'p25': dsum(d0, 'p25'),
             'p90': dsum(d0, 'p90'), 'detailedForecast': detailed, **({'per_array': per} if per else {}), **qs})
@@ -687,7 +693,7 @@ class Engine:
 
     def per_array_split(self, per_array: dict, Q: pd.DataFrame, d0, d2) -> dict | None:
         """Hourly P50 per array = published P50 x the array's share of the ensemble, so the parts add up to the total
-        (AC clipping and KNMI included)."""
+        (AC clipping and satellite corrections included)."""
         try:
             ms = pd.DataFrame({s: pd.DataFrame(v).mean(axis=1) for s, v in per_array.items() if v})
             sh = ms.div(ms.sum(axis=1), axis=0).fillna(0)
@@ -714,17 +720,19 @@ class Engine:
                 t = pd.Timestamp(k).tz_convert('UTC')
                 c.execute('insert or replace into ext values(?,?,?,?,?,?)', (issue, 'open_meteo', int(t.timestamp()), float(v) / 1000, None, None))
 
-    def apply_knmi(self, c, Q: pd.DataFrame, issue: int, now: pd.Timestamp) -> dict:
-        """Multiply H+1..H+3 of the published curve by knmi / reference, from the latest KNMI nowcast row set (ext provider
-        'knmi', kw10 = the raw P50 it was computed against)."""
+    def apply_nowcast(self, c, Q: pd.DataFrame, issue: int, now: pd.Timestamp, provider: str, max_age: int) -> dict:
+        """Scale only H+1..H+3 by the latest gated estimate divided by its original P50 (kw10)."""
         res = {'hours_corrected': 0}
-        k = pd.read_sql("select issue, target, kw, kw10 from ext where provider = 'knmi' and issue = (select max(issue) from ext where provider = 'knmi')", c)
-        if k.empty or issue - int(k.issue.iloc[0]) > self.cfg.knmi_max_age_s:
+        k = pd.read_sql('''select issue, target, kw, kw10 from ext where provider = ? and issue =
+                           (select max(issue) from ext where provider = ? and issue between ? and ?)''',
+                        c, params=(provider, provider, issue - max_age, issue))
+        if k.empty:
             return res
         res['available'] = pd.Timestamp(int(k.issue.iloc[0]), unit='s', tz='UTC').isoformat()
+        hour = now.floor('h')
         for r in k.itertuples():
             t = pd.Timestamp(r.target, unit='s', tz='UTC')
-            if (r.kw10 and r.kw10 > 0 and t in Q.index and t > now.floor('h')       # current hour left alone
+            if (r.kw10 and r.kw10 > 0 and t in Q.index and hour < t <= hour + pd.Timedelta(hours=3)
                     and abs(r.kw / r.kw10 - 1) > 1e-6
                     and abs(Q.p50[t] / r.kw10 - 1) < 0.3):                          # P50 moved a lot since: avoid double counting
                 Q.loc[t] = (Q.loc[t] * min(max(r.kw / r.kw10, 0.2), 2.0)).clip(upper=self.cfg.ac_limit_kw)

@@ -10,6 +10,7 @@ The full reference for RoofCast. The short version is in the [README](../README.
 - [Accuracy tracking](#accuracy-tracking)
 - [Database size](#database-size)
 - [KNMI nowcast (optional)](#knmi-nowcast-optional)
+- [DWD satellite observations (optional)](#dwd-satellite-observations-optional)
 - [Limitations](#limitations)
 
 ## Why
@@ -29,7 +30,7 @@ On the author's roof, over the last 30 days, the day-ahead error (WMAPE of daily
 - Hours where the measurement is wrong are left out of learning: inverter at zero while the forecast expected real output, values above the physical cap, and, if you configure it, hours where a full battery may have throttled the PV.
 - Everything is archived in SQLite: each model's forecast, the published output, the actuals, and optionally Solcast and Open-Meteo integration forecasts for comparison.
 - Day boundaries use local calendar days, so the 23 h and 25 h days at DST changes come out right.
-- Optional KNMI satellite nowcast for the next 1 to 3 hours (Benelux only, see below).
+- Optional correction for the next 1 to 3 hours from the KNMI nowcast (Benelux) or DWD satellite observations (Europe and Africa).
 
 ### Outside Europe
 
@@ -89,8 +90,9 @@ Commands:
 | `roofcast test` | offline self-test of the level factor | any time |
 | `roofcast check` | validate the config | after editing it |
 | `roofcast knmi [--score]` | KNMI nowcast, or its shadow score | every 15 min (optional timer) |
+| `roofcast dwd [--score]` | archive the DWD correction, or score it against the plain forecast | every 15 min (optional timer) |
 
-Run the manual commands (`horizon`, `knmi --score`) as the service user, with the env file loaded, so the files in the data dir keep the right owner and the token is available. The env file is readable by root only, so let systemd load it:
+Run the manual commands (`horizon`, `knmi --score`, `dwd --score`) as the service user, with the env file loaded, so the files in the data dir keep the right owner and the token is available. The env file is readable by root only, so let systemd load it:
 
 ```sh
 sudo systemd-run --pipe --wait --quiet --uid=roofcast --gid=roofcast \
@@ -100,7 +102,7 @@ sudo systemd-run --pipe --wait --quiet --uid=roofcast --gid=roofcast \
 
 ### Docker
 
-The image runs the same schedule as the systemd timers: `run` every 15 minutes, `learn` at 01:30 UTC with up to three retries, and `knmi` if it is enabled in the config. On first start it runs `learn` before anything else, so the first published forecast is already calibrated on your history.
+The image follows the systemd schedule. It runs `run` every 15 minutes and `learn` at 01:30 UTC with up to three retries. If enabled, `dwd` runs at :02, :17, :32 and :47, five minutes before each forecast. KNMI keeps its own slots at :12, :27, :42 and :57. On first start it runs `learn` before anything else, so the first published forecast is already calibrated on your history.
 
 ```sh
 git clone <this repository> roofcast && cd roofcast
@@ -132,6 +134,7 @@ Everything is in `roofcast.example.yaml`, with comments. The parts that matter m
 - `curtailment`: battery SoC and grid power sensors, to drop hours where a full battery may have throttled the PV. Set both or neither. The grid sensor must be in W, whatever `power_unit` says, because `export_threshold_w` is compared with it as is.
 - `curtailment.clip_limit_kw`: optional, for an array larger than its inverter. Hours where the day-ahead forecast (raw pvlib times `new_array.start_efficiency`) reaches 70 % of this limit or more are left out of learning, and out of `band_coverage`, since a clipped hour shows the inverter's ceiling, not what the roof could do. Without it, those flat tops are learned as lost yield and hazy middays come out low. The hours are picked on the forecast because picking them on the measured value pulls the level down: on a roof that never clips, dropping the top 20 % of hours gave 0.89 against a true 0.90 when picked on the forecast, and 0.79 when picked on the measured value. Some bias is left when the forecast is very noisy, and the filter only catches clipping while the real efficiency stays under about `start_efficiency` / 0.7. The limit applies to the sum of all arrays. On a hybrid that sends PV above the AC rating into the battery, an hour at the AC limit is real production: leave it unset, or set it to the PV-side limit if there is one.
 - `compare`: Solcast or Open-Meteo integration sensors to archive and score next to this forecast.
+- `dwd` controls the [DWD satellite correction](#dwd-satellite-observations-optional). It is off by default.
 - `home_assistant.url`: the default is `http://homeassistant.local:8123`. A systemd service on a headless host, or a Docker container, may not be able to resolve `.local` names, so an IP address is more reliable. The add-on uses `http://supervisor/core` instead and doesn't need this.
 - `models`: two of the defaults only have their own data for Europe. Outside Europe, `knmi_harmonie_arome_europe` returns no data, so it never gets a calibration: the `models` attribute shows it as `no calibration` (`failed` until the first successful `learn`) and the other models still publish. `dmi_seamless` returns the same values as ECMWF IFS there, so the ensemble gets IFS twice, next to `ecmwf_ifs025`. Drop both there.
 
@@ -178,6 +181,26 @@ The Dutch weather service publishes a satellite-based solar irradiance nowcast f
 3. Set `knmi.enabled: true` and enable `roofcast-knmi.timer`.
 
 The nowcast is only used when the last measured hour was more than 20 % off the forecast and KNMI corrects in the same direction. That rule came out best in the author's backtest. It only changes the next 1 to 3 hours of the published curve. `roofcast knmi --score` compares forecast, rule and raw KNMI on the archive.
+
+## DWD satellite observations (optional)
+
+For Europe and Africa, including Cyprus, the [Open-Meteo Satellite Radiation API](https://open-meteo.com/en/docs/satellite-radiation-api) serves DWD's EUMETSAT MTG observations in 10-minute averages, usually about 20 minutes behind. No API key or extra package is needed.
+
+Start in shadow mode to see how well it works on your roof. Set the following in `config.yaml` and restart the container or add-on. With systemd, run `sudo systemctl enable --now roofcast-dwd.timer`.
+
+```yaml
+dwd:
+  enabled: true
+  publish: false
+```
+
+RoofCast divides the latest observed global horizontal irradiance (GHI) by pvlib's clear-sky GHI at the midpoint of the same interval. It caps this clear-sky index at 1.2 and assumes it will persist for the next three full UTC hours. It multiplies the index by pvlib's clear-sky GHI for each hour and compares the result with the weather models' mean GHI to scale P50. This can miss clouds moving in or out.
+
+The `ext` table holds both the raw correction (`dwd_raw`) and the result of the KNMI rule (`dwd`). The rule keeps P50 unless the forecast missed the last full hour's measured production by more than about 20 % and the satellite correction points the same way. Observations must be at most 40 minutes old at fetch time. Each set of corrections expires after another 15 minutes.
+
+Once the nightly `learn` has recorded actual production, run `roofcast dwd --score` to compare both with the plain forecast by lead hour. With the Docker setup above, run `docker exec roofcast roofcast dwd --score`. Each fetch contributes one comparison per eligible target hour, so several comparisons can share the same measured hour.
+
+To apply the rule to the published curve, keep `dwd.enabled: true` and set `dwd.publish: true`. The current hour and the forecast archive in `out` stay unchanged. Both HA sensors show a `dwd` attribute while enabled. You can run DWD in shadow mode alongside KNMI, but turn off `knmi.enabled` before publishing DWD corrections.
 
 ## Limitations
 
