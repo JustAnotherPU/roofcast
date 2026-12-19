@@ -1,0 +1,19 @@
+# Optional. Set dwd.enabled to true to archive DWD observations via Open-Meteo.
+[Unit]
+Description=roofcast DWD satellite correction
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=roofcast
+Group=roofcast
+EnvironmentFile=/etc/roofcast/roofcast.env
+StateDirectory=roofcast
+WorkingDirectory=/var/lib/roofcast
+ExecStart=/opt/roofcast/venv/bin/roofcast -c /etc/roofcast/config.yaml dwd
+TimeoutStartSec=300
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

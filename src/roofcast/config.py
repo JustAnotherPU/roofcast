@@ -69,6 +69,8 @@ class Config:
     knmi_enabled: bool = False
     knmi_key_env: str = 'KNMI_API_KEY'
     knmi_max_age_s: int = 3600
+    dwd_enabled: bool = False
+    dwd_publish: bool = False
 
     @property
     def total_kwp(self) -> float:
@@ -159,6 +161,16 @@ def parse(raw: dict) -> Config:
     cmp_ = raw.get('compare') or {}
     new = raw.get('new_array') or {}
     knmi = raw.get('knmi') or {}
+    dwd = raw.get('dwd', {})
+    if not isinstance(dwd, dict):
+        raise ConfigError('dwd must be a mapping')
+    dwd_enabled, dwd_publish = dwd.get('enabled', False), dwd.get('publish', False)
+    if not isinstance(dwd_enabled, bool) or not isinstance(dwd_publish, bool):
+        raise ConfigError('dwd.enabled and dwd.publish must be booleans')
+    if dwd_publish and not dwd_enabled:
+        raise ConfigError('dwd.publish requires dwd.enabled')
+    if dwd_publish and knmi.get('enabled'):
+        raise ConfigError('dwd.publish and knmi.enabled cannot both be true')
     if bool(cur.get('battery_soc_entity')) != bool(cur.get('grid_power_entity')):
         raise ConfigError('curtailment needs both battery_soc_entity and grid_power_entity (or neither)')
     models = raw.get('models') or list(DEFAULT_MODELS)
@@ -195,6 +207,8 @@ def parse(raw: dict) -> Config:
         knmi_enabled=bool(knmi.get('enabled', False)),
         knmi_key_env=str(knmi.get('api_key_env', 'KNMI_API_KEY')),
         knmi_max_age_s=int(_num(knmi, 'max_age_s', 'knmi', 600, default=3600)),
+        dwd_enabled=dwd_enabled,
+        dwd_publish=dwd_publish,
     )
 
 
