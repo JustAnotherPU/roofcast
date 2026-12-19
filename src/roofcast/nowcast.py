@@ -44,15 +44,16 @@ def archive(eng: Engine, c: sqlite3.Connection, provider: str, available: pd.Tim
         except Exception as e:
             log(provider.upper(), 'reading production from HA failed:', e)
 
-    lo, hi = int(ghi.index.min().timestamp()), int(ghi.index.max().timestamp())
-    out = pd.read_sql('select issue, target, p50 from out where issue <= ? and target between ? and ?', c, params=(av, lo, hi))
-    out = out[out.issue == out.groupby('target').issue.transform('max')].set_index('target').p50
-    nwp = pd.read_sql('select issue, provider, target, ghi from nwp where issue <= ? and target between ? and ?', c, params=(av, lo, hi))
-    nwp = nwp[nwp.issue == nwp.groupby(['provider', 'target']).issue.transform('max')].groupby('target').ghi.mean()
     rows = []
     for t, gk in ghi.items():
         ts = int(t.timestamp())
-        p50, gn = out.get(ts), nwp.get(ts)
+        # A failed or removed model must not contribute an older GHI to a newer P50.
+        ref = c.execute('select issue, p50 from out where target = ? and issue <= ? order by issue desc limit 1',
+                        (ts, av)).fetchone()
+        if not ref:
+            continue
+        issue, p50 = ref
+        gn = c.execute('select avg(ghi) from nwp where issue = ? and target = ?', (issue, ts)).fetchone()[0]
         if p50 is None or gn is None or not np.isfinite([p50, gn, gk]).all() or gn <= 30:
             continue
         k = min(max(gk / gn, CLIP[0]), CLIP[1])

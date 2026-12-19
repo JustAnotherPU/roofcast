@@ -102,7 +102,7 @@ sudo systemd-run --pipe --wait --quiet --uid=roofcast --gid=roofcast \
 
 ### Docker
 
-The image follows the systemd schedule. It runs `run` every 15 minutes, `learn` at 01:30 UTC with up to three retries, and any enabled satellite jobs (`knmi`, `dwd`) at :12, :27, :42 and :57. On first start it runs `learn` before anything else, so the first published forecast is already calibrated on your history.
+The image follows the systemd schedule. It runs `run` every 15 minutes and `learn` at 01:30 UTC with up to three retries. If enabled, `dwd` runs at :02, :17, :32 and :47, five minutes before each forecast. KNMI keeps its own slots at :12, :27, :42 and :57. On first start it runs `learn` before anything else, so the first published forecast is already calibrated on your history.
 
 ```sh
 git clone <this repository> roofcast && cd roofcast
@@ -194,9 +194,9 @@ dwd:
   publish: false
 ```
 
-RoofCast divides the latest observed global horizontal irradiance (GHI) by DWD's clear-sky GHI for the same interval. It assumes this ratio (the clear-sky index) will persist for the next three full UTC hours. It multiplies the index by pvlib's clear-sky GHI for each hour and compares the result with the weather models' mean GHI to scale P50. This can miss clouds moving in or out.
+RoofCast divides the latest observed global horizontal irradiance (GHI) by pvlib's clear-sky GHI at the midpoint of the same interval. It caps this clear-sky index at 1.2 and assumes it will persist for the next three full UTC hours. It multiplies the index by pvlib's clear-sky GHI for each hour and compares the result with the weather models' mean GHI to scale P50. This can miss clouds moving in or out.
 
-The `ext` table holds both the raw correction (`dwd_raw`) and the result of the KNMI rule (`dwd`). The rule keeps P50 unless the forecast missed the last full hour's measured production by more than about 20 % and the satellite correction points the same way. Observations must be at most 40 minutes old at fetch time. Each set of corrections expires after another 20 minutes.
+The `ext` table holds both the raw correction (`dwd_raw`) and the result of the KNMI rule (`dwd`). The rule keeps P50 unless the forecast missed the last full hour's measured production by more than about 20 % and the satellite correction points the same way. Observations must be at most 40 minutes old at fetch time. Each set of corrections expires after another 15 minutes.
 
 Once the nightly `learn` has recorded actual production, run `roofcast dwd --score` to compare both with the plain forecast by lead hour. With the Docker setup above, run `docker exec roofcast roofcast dwd --score`. Each fetch contributes one comparison per eligible target hour, so several comparisons can share the same measured hour.
 

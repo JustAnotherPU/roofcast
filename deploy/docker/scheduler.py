@@ -1,7 +1,7 @@
 """Container entry point: the schedule of the systemd timers, without systemd.
 
 run every 15 min (:07 :22 :37 :52), learn at 01:30 UTC with up to 3 retries 20 min apart,
-knmi and dwd at :12 :27 :42 :57 if enabled. On start, learn first when calibration.json is
+dwd at :02 :17 :32 :47 and knmi at :12 :27 :42 :57 if enabled. On start, learn first when calibration.json is
 missing or older than a day, so the first runs are not archived uncalibrated.
 With arguments, it runs that one roofcast command and exits.
 """
@@ -15,7 +15,9 @@ import time
 from roofcast.config import ConfigError, load
 
 CFG = os.environ.get('ROOFCAST_CONFIG', '/config/config.yaml')
-RUN_MIN, SAT_MIN = {7, 22, 37, 52}, {12, 27, 42, 57}
+RUN_MIN, KNMI_MIN = {7, 22, 37, 52}, {12, 27, 42, 57}
+# Fetch in the same UTC hour as the run so all three leads are still in the future.
+DWD_MIN = {m - 5 for m in RUN_MIN}
 LEARN_AT, RETRY_S, RETRIES = (1, 30), 20 * 60, 3
 
 
@@ -57,13 +59,12 @@ def main():
             learn(first=True)
         elif retry_at and time.time() >= retry_at:
             learn(first=False)
+        if cfg.dwd_enabled and now.minute in DWD_MIN:
+            roofcast('dwd')
         if now.minute in RUN_MIN:
             roofcast('run')
-        if now.minute in SAT_MIN:
-            if cfg.knmi_enabled:
-                roofcast('knmi')
-            if cfg.dwd_enabled:
-                roofcast('dwd')
+        if cfg.knmi_enabled and now.minute in KNMI_MIN:
+            roofcast('knmi')
 
 
 if __name__ == '__main__':

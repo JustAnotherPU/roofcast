@@ -659,8 +659,8 @@ class Engine:
         # Only the published curve changes. The archive stays raw, so there is no feedback loop.
         dwd = {'enabled': cfg.dwd_enabled, 'publish': cfg.dwd_publish, 'hours_corrected': 0}
         if cfg.knmi_enabled or cfg.dwd_publish:
-            # DWD observations may already be 40 minutes old at fetch time.
-            provider, status_attr, max_age = ('knmi', knmi, cfg.knmi_max_age_s) if cfg.knmi_enabled else ('dwd', dwd, 1200)
+            # Only use the latest DWD cycle, even if a scheduled fetch was missed.
+            provider, status_attr, max_age = ('knmi', knmi, cfg.knmi_max_age_s) if cfg.knmi_enabled else ('dwd', dwd, 900)
             try:
                 status_attr.update(self.apply_nowcast(c, Q, issue, now, provider, max_age))
             except Exception as e:

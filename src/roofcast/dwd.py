@@ -13,7 +13,7 @@ API = 'https://satellite-api.open-meteo.com/v1/archive'
 MODEL = 'dwd_sis_europe_africa_v4'
 
 
-def clear_sky_index(hourly: dict, now: pd.Timestamp) -> float | None:
+def observation(hourly: dict, now: pd.Timestamp) -> tuple[pd.Timestamp, float, float] | None:
     """The native timestamps end ten-minute intervals. Future slots are normally null."""
     times = pd.to_datetime(hourly['time'], utc=True)
     data = pd.DataFrame({'ghi': hourly['shortwave_radiation'], 'clear': hourly['shortwave_radiation_clear_sky']},
@@ -26,15 +26,21 @@ def clear_sky_index(hourly: dict, now: pd.Timestamp) -> float | None:
     last = recent.iloc[-1]
     if not (0 <= last.ghi <= 1550 and 30 < last.clear <= 1550):
         return None
-    return float(last.ghi / last.clear)
+    return last.name, float(last.ghi), float(last.clear)
 
 
-def persistence(loc, now: pd.Timestamp, index: float) -> pd.Series:
+def persistence(loc, now: pd.Timestamp, observed: pd.Timestamp, ghi: float, dwd_clear: float) -> pd.Series:
     """Estimate mean GHI over each future hour from six clear-sky samples at interval midpoints."""
     start = now.floor('h') + pd.Timedelta(hours=1)
     times = pd.date_range(start + pd.Timedelta(minutes=5), periods=18, freq='10min')
-    clear = loc.get_clearsky(times).ghi.resample('h').mean()
-    return clear[clear > 30] * index
+    # Use the same clear-sky model on both sides. A mismatch at the observed slot would bias every lead.
+    clear = loc.get_clearsky(times.insert(0, observed - pd.Timedelta(minutes=5))).ghi
+    if not clear.iloc[0] > 30:
+        return pd.Series(dtype=float)
+    index = min(ghi / clear.iloc[0], 1.2)  # bound transient enhancement near sunrise
+    log(f'DWD observation {observed.isoformat()}, index {index:.2f}, DWD/pvlib clear sky {dwd_clear / clear.iloc[0]:.2f}')
+    future = clear.iloc[1:].resample('h').mean()
+    return future[future > 30] * index
 
 
 def main(eng: Engine) -> int:
@@ -47,14 +53,18 @@ def main(eng: Engine) -> int:
     try:
         hourly = om_get(API, params, tries=1, timeout=30).json()['hourly']
         now = eng.now()  # archive when the data arrived, never backdate it to the observation
-        index = clear_sky_index(hourly, now)
+        obs = observation(hourly, now)
+    except requests.HTTPError as e:
+        # om_get reports the HTTP status and API reason without the request URL.
+        log('DWD satellite data unavailable:', e)
+        return 1
     except (requests.RequestException, ValueError, TypeError, KeyError) as e:
         log('DWD satellite data unavailable:', type(e).__name__)
         return 1
-    if index is None:
+    if obs is None:
         log('DWD: no fresh daylight observation')
         return 0
-    ghi = persistence(eng.loc, now, index)
+    ghi = persistence(eng.loc, now, *obs)
     if not ghi.empty:
         with closing(eng.db()) as c:
             archive(eng, c, 'dwd', now, ghi)

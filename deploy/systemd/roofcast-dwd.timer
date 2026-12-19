@@ -2,7 +2,7 @@
 Description=roofcast DWD satellite correction every 15 minutes
 
 [Timer]
-OnCalendar=*-*-* *:12,27,42,57:00
+OnCalendar=*-*-* *:02,17,32,47:00
 Persistent=false
 
 [Install]

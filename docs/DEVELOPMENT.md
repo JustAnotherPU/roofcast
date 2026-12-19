@@ -11,7 +11,7 @@ pytest
 
 The tests run offline (network access fails them).
 
-The [DWD fixture](../tests/fixtures/dwd_nicosia.json) is a [recorded Open-Meteo response](https://satellite-api.open-meteo.com/v1/archive?latitude=35.17&longitude=33.38&hourly=shortwave_radiation,shortwave_radiation_clear_sky&models=dwd_sis_europe_africa_v4&temporal_resolution=native&start_date=2026-12-19&end_date=2026-12-19&timezone=UTC) for central Nicosia. It preserves the trailing nulls seen at fetch time. Data from [Open-Meteo and DWD](https://open-meteo.com/en/docs/satellite-radiation-api) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The [DWD fixture](../tests/fixtures/dwd_nicosia.json) records the [live query for central Nicosia](https://satellite-api.open-meteo.com/v1/archive?latitude=35.17&longitude=33.38&hourly=shortwave_radiation,shortwave_radiation_clear_sky&models=dwd_sis_europe_africa_v4&temporal_resolution=native&past_hours=2&forecast_hours=1&timezone=UTC) on 19 December 2026. It preserves the trailing nulls seen at fetch time. Data from [Open-Meteo and DWD](https://open-meteo.com/en/docs/satellite-radiation-api) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Python 3.11 and 3.12: it installs `.[test]`, checks the example config with `roofcast -c roofcast.example.yaml check`, runs the self-test `roofcast test`, then `python -m pytest -q`.
 

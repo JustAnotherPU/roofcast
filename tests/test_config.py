@@ -25,6 +25,7 @@ def test_example_config_is_valid():
     assert c.sensor_today == 'sensor.pv_forecast_today'
     assert c.knmi_enabled is False and c.soc_entity is None
     assert not c.dwd_enabled and not c.dwd_publish
+    assert not parse(mk(dwd=None)).dwd_enabled
 
 
 def test_dwd_can_run_in_shadow_alongside_knmi():

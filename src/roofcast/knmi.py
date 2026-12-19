@@ -70,6 +70,7 @@ def main(eng: Engine) -> int:
     if gh.empty:
         log('KNMI: no full hour in this file')
         return 0
+    log(f'KNMI issue {issue:%H:%M}')
     archive(eng, c, 'knmi', avail, gh)
     c.close()
     return 0

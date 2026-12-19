@@ -86,7 +86,7 @@ def test_dwd_only_publishes_fresh_gated_hours_after_explicit_opt_in(eng):
     refs = dict(c.execute('select target, p50 from out where issue=?', (issue,)))
     for lead in range(5):
         t = int(NOW.floor('h').timestamp()) + lead * 3600
-        for age, provider, ratio in [(600, 'dwd', 0.5), (0, 'dwd_raw', 0.4), (-60, 'dwd', 0.3)]:
+        for age, provider, ratio in [(180, 'dwd', 0.5), (0, 'dwd_raw', 0.4), (-60, 'dwd', 0.3)]:
             c.execute('insert into ext values(?,?,?,?,?,?)', (issue - age, provider, t, refs[t] * ratio, refs[t], None))
     c.commit()
     eng.cfg.dwd_enabled = True
@@ -104,7 +104,7 @@ def test_dwd_only_publishes_fresh_gated_hours_after_explicit_opt_in(eng):
         for k in ('pv_estimate', 'pv_estimate10', 'pv_estimate25', 'pv_estimate90'):
             assert new[k] == pytest.approx(old[k] * (0.5 if 1 <= lead <= 3 else 1), abs=1e-4)
     assert dict(c.execute('select target, p50 from out where issue=?', (issue,))) == refs
-    c.execute("update ext set issue = ? where issue < ?", (issue - 1201, issue))
+    c.execute("update ext set issue = ? where issue < ?", (issue - 901, issue))
     c.commit()
     c.close()
     eng.run()

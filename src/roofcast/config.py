@@ -161,7 +161,9 @@ def parse(raw: dict) -> Config:
     cmp_ = raw.get('compare') or {}
     new = raw.get('new_array') or {}
     knmi = raw.get('knmi') or {}
-    dwd = raw.get('dwd', {})
+    dwd = raw.get('dwd')
+    if dwd is None:
+        dwd = {}
     if not isinstance(dwd, dict):
         raise ConfigError('dwd must be a mapping')
     dwd_enabled, dwd_publish = dwd.get('enabled', False), dwd.get('publish', False)
