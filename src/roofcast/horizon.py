@@ -1,8 +1,11 @@
 """Learn a horizon mask per array from measured clear days, and write horizon.json (read by Engine.pv()).
 
-Clear day: the reference array (largest single-face array) produced >= 70 % of its clear-sky output and the models
-agreed it was clear (GHI >= 90 % of clear sky). For each clear hour: share of the direct beam that got through
-f = (actual / k - diffuse) / beam, with k the array's unshaded level (85th percentile, sun above 25 deg).
+Clear day: the reference array (largest single-face array, or the largest array if there is none) produced >= 70 % of its
+clear-sky output and the models agreed it was clear (GHI >= 90 % of clear sky). For each clear hour: share of the direct
+beam that got through f = (actual / k - rest) / beam, with k the array's unshaded level (85th percentile, sun above 25 deg).
+Single-face array: beam is all its direct beam, rest its diffuse. Multi-face array: beam is the direct beam on the faces
+marked `shaded`, rest is everything else (diffuse, and the direct beam on the other faces). Only hours where beam is > 30 %
+of the array's output count. Dividing by beam amplifies geometry errors in the other faces. No face marked: no mask.
 Per 5 deg azimuth bin (pooled +-5 deg): the height h <= 35 deg and the f below it (median) that best explain the points.
 A bin is kept with >= 6 points over >= 3 days, f <= 0.8 and an error reduction of >= 30 %. Isolated bins are dropped,
 empty bins mean no mask. Not scheduled: run it by hand (monthly in winter is enough), then `roofcast learn`.
@@ -24,7 +27,8 @@ MIN_CLEAR_DAYS = 15
 
 
 def parts(eng: Engine, df: pd.DataFrame) -> pd.DataFrame:
-    """Beam and diffuse part per array: once without mask, once with the beam cut everywhere (same temperature factor)."""
+    """Per array _b, the beam a mask can cut (Array.masked_faces), and _d, the rest: once without mask, once with that
+    beam cut everywhere (same temperature factor)."""
     F1 = eng.pv(df, horizon={})
     F0 = eng.pv(df, horizon={a.name: {'step': STEP, 'bins': {str(z): [90.0, 0.0] for z in range(0, 360, STEP)}} for a in eng.cfg.arrays})
     out = pd.DataFrame({'el': F1.el, 'saz': F1.saz})
@@ -42,19 +46,22 @@ def derive(eng: Engine, a: pd.DataFrame, R: pd.DataFrame) -> dict:
                                  'temperature_2m': R.temperature_2m, 'wind_speed_10m': R.wind_speed_10m}, index=a.index))
     C['day'] = a.index.tz_convert(eng.tz).date
     C['kt'] = R.shortwave_radiation / cs.ghi.where(cs.ghi > 50)
-    single = [x for x in eng.cfg.arrays if len(x.faces) == 1]
-    if not single:
-        raise ValueError('horizon learning needs at least one single-face array')
-    ref = max(single, key=lambda x: x.kwp).name
+    learnable = [x for x in eng.cfg.arrays if x.masked_faces]
+    if not learnable:
+        raise ValueError('horizon learning needs a single-face array, or a face marked "shaded: true" on a multi-face array')
+    ref = max([x for x in learnable if len(x.faces) == 1] or eng.cfg.arrays, key=lambda x: x.kwp).name
     s = C[C.el > 5].assign(y=a[ref], x=C[ref + '_b'] + C[ref + '_d']).groupby('day').agg(y=('y', 'sum'), x=('x', 'sum'), kt=('kt', 'mean'))
     clear = C.day.map((s.y / s.x >= 0.70) & (s.kt >= 0.9)).fillna(False).astype(bool)
     sel = clear & a.ok & (C.el > 1)
     hz = {'generated': pd.Timestamp.now(tz='UTC').isoformat(), 'clear_days': int(C.day[clear].nunique()), 'reference': ref}
-    for x in single:
+    for x in learnable:
         arr = x.name
         b, d = C[arr + '_b'], C[arr + '_d']
         m = sel & eng.active(x, a.index)
-        kk = (a[arr] / (b + d))[m & (C.el > 25) & (b / (b + d) > 0.5)]
+        high = m & (C.el > 25)
+        if len(x.masked_faces) == len(x.faces):     # else b is only part of the beam, and its share says little about the hour
+            high &= b / (b + d) > 0.5
+        kk = (a[arr] / (b + d))[high]
         if kk.empty:
             continue
         k = float(kk.quantile(0.85))

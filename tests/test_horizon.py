@@ -60,3 +60,67 @@ def test_horizon_learns_a_synthetic_obstacle(cfg, monkeypatch, capsys):
     bins = hz['west']['bins']
     assert bins and all(240 <= int(z) < 295 for z in bins)   # mask only where the obstacle is
     assert all(v[1] < 0.5 for v in bins.values())
+
+
+def two_faces(cfg, shaded=True):
+    """One measured input with an east and a south-west face; only the east face can be marked as shaded."""
+    from roofcast.config import Array, Face
+    cfg.arrays = [Array('roof', [Face(90, 35, 4.0, shaded=shaded), Face(225, 35, 4.0)], ['sensor.inverter_pv1_power'])]
+    return cfg
+
+
+def one_face(cfg, i):
+    """The same roof with only face i, as a plain single-face array."""
+    from dataclasses import replace
+    return Engine(replace(cfg, arrays=[replace(cfg.arrays[0], faces=[cfg.arrays[0].faces[i]])]), ha=FakeHA())
+
+
+def test_mask_applies_to_shaded_faces_only(cfg):
+    eng = Engine(two_faces(cfg), ha=FakeHA())
+    w = clear_sky_weather(cfg, '2026-06-21', 24)
+    east, sw = one_face(cfg, 0), one_face(cfg, 1)
+    hz = {'roof': FULL_CUT}
+    assert east.pv(w, horizon=hz).roof.sum() < east.pv(w, horizon={}).roof.sum()
+    assert np.allclose(eng.pv(w, horizon=hz).roof, east.pv(w, horizon=hz).roof + sw.pv(w, horizon={}).roof)
+
+
+def test_horizon_learns_an_obstacle_on_one_face(cfg, monkeypatch):
+    """One input, two faces: the east face loses 80 % of its beam below 20 deg, azimuth 60-100. The mask appears there."""
+    import json
+
+    from roofcast import horizon
+
+    eng = Engine(two_faces(cfg), ha=FakeHA())
+    now = pd.Timestamp('2026-06-30T12:00Z')
+    monkeypatch.setattr(pd.Timestamp, 'now', classmethod(lambda cls, tz=None: now.tz_convert(tz) if tz else now))
+    w = clear_sky_weather(cfg, '2026-05-25', 40 * 24)
+    p = horizon.parts(eng, w)
+    east, sw = horizon.parts(one_face(cfg, 0), w), one_face(cfg, 1).pv(w, horizon={})
+    assert np.allclose(p.roof_b, east.roof_b)                       # only the shaded face's beam can be cut
+    assert np.allclose(p.roof_d, east.roof_d + sw.roof)             # the rest includes the other face's beam
+    blocked = (p.saz >= 60) & (p.saz < 100) & (p.el < 20)
+    y = (p.roof_d + p.roof_b.where(~blocked, p.roof_b * 0.2)) * 0.95
+    eng._ha = FakeHA({'sensor.inverter_pv1_power': y * 1000})
+    monkeypatch.setattr(eng, 'fetch_prev_runs', lambda m, lead, s, e: w)
+    cfg.history_days = 30
+    assert horizon.main(eng, write=True) == 0
+    hz = json.load(open(eng.hz_path))
+    assert hz['clear_days'] >= 15 and hz['reference'] == 'roof'
+    assert abs(hz['roof']['k'] - 0.95) < 0.01
+    bins = hz['roof']['bins']
+    assert bins and all(50 <= int(z) < 105 for z in bins)           # mask only where the obstacle is
+    assert all(v[1] < 0.5 for v in bins.values())
+    masked = eng.pv(w, horizon=hz).roof
+    assert np.allclose(masked, one_face(cfg, 0).pv(w, horizon=hz).roof + sw.roof)
+    assert abs(masked - y / 0.95).sum() < 0.25 * abs(eng.pv(w, horizon={}).roof - y / 0.95).sum()
+
+
+def test_horizon_needs_a_face_to_learn_on(cfg):
+    import pytest
+
+    from roofcast import horizon
+
+    eng = Engine(two_faces(cfg, shaded=False), ha=FakeHA())
+    w = clear_sky_weather(cfg, '2026-06-01', 48)
+    with pytest.raises(ValueError, match='shaded'):
+        horizon.derive(eng, pd.DataFrame({'roof': 1.0, 'ok': True}, index=w.index), w)

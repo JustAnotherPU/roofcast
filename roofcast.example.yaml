@@ -23,7 +23,7 @@ arrays:
   # An array with two orientations on one MPPT: list its faces instead of azimuth/tilt/kwp.
   # - name: east_west
   #   faces:
-  #     - {azimuth: 90, tilt: 15, kwp: 2.0}
+  #     - {azimuth: 90, tilt: 15, kwp: 2.0}     # add "shaded: true" if something shades this face only (see horizon_mask)
   #     - {azimuth: 270, tilt: 15, kwp: 2.0}
   #   actual_entity: [sensor.inverter2_pv1_power, sensor.inverter2_pv2_power]
   #   since: 2026-06-01   # added later: data before this date is ignored for it, it counts as 0 before

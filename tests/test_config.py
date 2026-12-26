@@ -73,3 +73,15 @@ def test_curtailment_needs_both_entities():
         parse(mk(curtailment={'grid_power_entity': 'sensor.grid_power'}))
     c = parse(mk(curtailment={'battery_soc_entity': 'sensor.battery_soc', 'grid_power_entity': 'sensor.grid_power'}))
     assert c.soc_entity == 'sensor.battery_soc' and c.grid_entity == 'sensor.grid_power'
+
+
+def test_shaded_is_a_real_boolean():
+    def faces(**f):
+        return mk(arrays=[{'name': 'roof', 'actual_entity': 'sensor.a',
+                           'faces': [{'azimuth': 90, 'tilt': 35, 'kwp': 4, **f}, {'azimuth': 225, 'tilt': 35, 'kwp': 4}]}])
+    assert [f.shaded for f in parse(faces(shaded=True)).arrays[0].faces] == [True, False]
+    assert parse(faces()).arrays[0].masked_faces == []                # nothing marked: no mask on a multi-face array
+    assert len(parse(mk()).arrays[0].masked_faces) == 1               # a single-face array needs no flag
+    for bad in ('true', 1, None):
+        with pytest.raises(ConfigError, match='shaded'):
+            parse(faces(shaded=bad))

@@ -23,7 +23,7 @@ On the author's roof, over the last 30 days, the day-ahead error (WMAPE of daily
 - Eight NWP models through Open-Meteo by default: ICON, ECMWF IFS and AIFS, Meteo-France, KNMI HARMONIE-AROME, UKMO, DMI and GFS. Use the ones that cover your area (see "Outside Europe" below).
 - pvlib per array: Perez transposition, physical IAM, Faiman cell temperature, a simple temperature coefficient.
 - Nightly calibration per array, per model and per lead day (today or day-ahead), trained on the Open-Meteo Previous Runs API, so each model is judged on the forecast it really gave a day earlier, not on its analysis. The calibration has a level and a shape over solar azimuth x elevation bins. Sparse bins are pulled back toward the level.
-- Optional horizon mask per array, learned from clear days. It only removes part of the direct beam. Diffuse light still reaches a shaded panel.
+- Optional horizon mask per array, learned from clear days. It only removes part of the direct beam. Diffuse light still reaches a shaded panel. On an array with several `faces` it applies to the ones marked `shaded: true`.
 - Rolling level factor k: actual / forecast over the last 28 days, half-life 14 days, bounded to 0.85 to 1.10. It is measured on the archived raw day-ahead members, before k. If you measure it on the published forecast instead, k only sees its own residual and drifts back to 1 (there is a test for that).
 - P10, P25, P50 and P90 as fixed multipliers learned from past daily actual / forecast ratios.
 - Hours where the measurement is wrong are left out of learning: inverter at zero while the forecast expected real output, values above the physical cap, and, if you configure it, hours where a full battery may have throttled the PV.
@@ -126,6 +126,7 @@ Everything is in `roofcast.example.yaml`, with comments. The parts that matter m
 
 - `location`: your latitude, longitude, altitude and IANA time zone.
 - `arrays`: one entry per independently measured input (usually one MPPT). Give azimuth (180 = south, 0 = north), tilt and nameplate kWp, and the HA power sensor(s) for that input in `actual_entity`. If one input has panels facing two ways, list them under `faces`. Orientation matters more than kWp: the level is learned, the geometry is not.
+- `shaded` (per face, default `false`): on an array with several `faces`, `shaded: true` lets `roofcast horizon` learn a mask for that face and applies it there only. Mark only faces that really have an obstacle in front of them, such as trees or a chimney. All the marked faces of one array share one mask. What the other faces should produce is subtracted from the measured total first, so their azimuth and tilt have to be right: an error there ends up in the mask. An array with one face needs no flag, and an array with several faces and none marked gets no mask.
 - `since`: for an array added later. Before that date it counts as zero and its data is ignored. Until it has `new_array.level_only_hours` of data it gets a level only, starting from `new_array.start_efficiency`.
 - `power_unit`: `W` or `kW`, the unit of your sensors. With a wrong unit, `learn` logs the reason and exits with an error instead of writing a calibration.
 - `inverter_ac_limit_kw`: the forecast is clipped to it.
