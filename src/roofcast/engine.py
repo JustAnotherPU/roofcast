@@ -205,10 +205,11 @@ class Engine:
         am = pvlib.atmosphere.get_relative_airmass(sp.apparent_zenith)
         out = {}
         for a in self.cfg.arrays:
-            # a mask learned on a multi-face array cannot be split per face: only single-face arrays get one
-            mask = horizon.get(a.name) if len(a.faces) == 1 else None
+            # an obstacle belongs to a face, not to the site: a multi-face array gets its mask on the faces marked `shaded` only
+            masked = [id(f) for f in a.masked_faces]
             tot = pd.Series(0.0, index=idx)
             for f in a.faces:
+                mask = horizon.get(a.name) if id(f) in masked else None
                 poa = pvlib.irradiance.get_total_irradiance(
                     f.tilt, f.azimuth, sp.apparent_zenith, sp.azimuth,
                     df.direct_normal_irradiance.clip(lower=0), df.shortwave_radiation.clip(lower=0), df.diffuse_radiation.clip(lower=0),

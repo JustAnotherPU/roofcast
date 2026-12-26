@@ -24,6 +24,7 @@ class Face:
     azimuth: float
     tilt: float
     kwp: float
+    shaded: bool = False   # on a multi-face array: the horizon mask applies to this face
 
 
 @dataclass
@@ -36,6 +37,11 @@ class Array:
     @property
     def kwp(self) -> float:
         return sum(f.kwp for f in self.faces)
+
+    @property
+    def masked_faces(self) -> list[Face]:
+        """Faces the horizon mask applies to: the only face of a single-face array, else the ones marked `shaded`."""
+        return self.faces if len(self.faces) == 1 else [f for f in self.faces if f.shaded]
 
 
 @dataclass
@@ -109,7 +115,11 @@ def _num(d, key, where, lo=None, hi=None, default=None):
 
 
 def _face(d, where):
-    return Face(azimuth=_num(d, 'azimuth', where, 0, 360), tilt=_num(d, 'tilt', where, 0, 90), kwp=_num(d, 'kwp', where, 0.01, 1000))
+    shaded = d.get('shaded', False)
+    if not isinstance(shaded, bool):
+        raise ConfigError(f'{where}: "shaded" must be true or false, got {shaded!r}')
+    return Face(azimuth=_num(d, 'azimuth', where, 0, 360), tilt=_num(d, 'tilt', where, 0, 90), kwp=_num(d, 'kwp', where, 0.01, 1000),
+                shaded=shaded)
 
 
 def _array(d, i):
