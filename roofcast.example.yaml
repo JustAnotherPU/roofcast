@@ -86,6 +86,10 @@ new_array:
 
 horizon_mask: true          # use data_dir/horizon.json if present (see `roofcast horizon`)
 
+shadow_map:                 # learned shade per sun position, scored next to the normal forecast (see docs/GUIDE.md)
+  enabled: false
+  publish: false            # true: may replace the normal forecast, only after it has been better for 2 weeks
+
 knmi:
   enabled: false            # Benelux only. Needs the [knmi] extra and a KNMI Data Platform key.
   api_key_env: KNMI_API_KEY

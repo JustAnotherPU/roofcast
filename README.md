@@ -35,8 +35,8 @@ Solcast and the stock Open-Meteo integration model each roof face as an unshaded
 | Weather models | Eight NWP models through Open-Meteo by default (ICON, ECMWF, UKMO, GFS and more) |
 | PV model | pvlib per array |
 | Calibration | Nightly, per array, per model and per lead day |
-| Shade | Optional horizon mask per array, learned from clear days |
-| Level factor | Rolling actual / forecast over the last 28 days, bounded to 0.85 to 1.10 |
+| Shade | Optional horizon mask per array, learned from clear days, or an optional [shadow map](docs/GUIDE.md#shadow-map-optional) learned from every day |
+| Level factor | Rolling median of actual / forecast over the last 28 days, bounded to 0.85 to 1.10 |
 | Uncertainty | P10, P25, P50 and P90 from past daily actual / forecast ratios |
 | Clean learning | Hours where the measurement is wrong are left out |
 | Archive | Everything in SQLite, optionally with Solcast and Open-Meteo forecasts for comparison |

@@ -15,11 +15,18 @@ def test_bounds_and_fallback():
 
 
 def test_recent_days_weigh_more():
-    y = np.array([20.0] * 15 + [18.0] * 15)
+    y = np.array([20.0] * 18 + [18.0] * 12)
     f = np.full(30, 20.0)
     age = np.arange(30)[::-1]                                          # last entries are the most recent
-    k = level_factor(y, f, age)[0]
-    assert 0.9 < k < 0.95                                              # closer to 0.9 (recent) than to 0.95 (plain mean)
+    assert level_factor(y, f, age)[0] == 0.9                           # 12 recent days outweigh 18 older ones
+    assert level_factor(y, f, np.ones(30))[0] == 1.0                   # without ages the majority wins
+
+
+def test_one_missed_day_does_not_move_the_level():
+    x = np.full(20, 20.0)
+    y = x.copy()
+    y[-1] = 2.0                                                        # yesterday: 2 kWh for 20 forecast
+    assert level_factor(y, x, np.arange(20)[::-1] + 1) == (1.0, 1.0)
 
 
 def test_no_feedback_selftest():
