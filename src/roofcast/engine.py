@@ -20,13 +20,14 @@ import pandas as pd
 import pvlib
 import requests
 
+from . import shadowmap
 from .config import Array, Config
 
 VARS = ['shortwave_radiation', 'direct_normal_irradiance', 'diffuse_radiation', 'temperature_2m', 'cloud_cover', 'wind_speed_10m']
 FORECAST_URL = 'https://api.open-meteo.com/v1/forecast'
 PREVIOUS_RUNS_URL = 'https://previous-runs-api.open-meteo.com/v1/forecast'
 AZ_BIN, EL_BIN = 15, 6                       # shape bins: 15 deg of solar azimuth x 6 deg of elevation
-# Rolling level factor: k = sum(actual) / sum(day-ahead ensemble), last 28 days, half-life 14 days, bounded.
+# Rolling level factor: k = weighted median of the daily actual / day-ahead ensemble, last 28 days, half-life 14 days, bounded.
 LEVEL_DAYS, LEVEL_HALF, LEVEL_MIN, LEVEL_BOUNDS = 28, 14.0, 10, (0.85, 1.10)
 # Used until enough clear days exist to learn the spread (cold start). P50 stays the ensemble mean.
 DEFAULT_QUANTILES = {'p10': 0.55, 'p25': 0.8, 'p50': 1.0, 'p90': 1.25}
@@ -51,14 +52,19 @@ def local_days(now: pd.Timestamp, tz: str, n: int = 4) -> list[pd.Timestamp]:
 
 
 def level_factor(y, f, age, bounds=LEVEL_BOUNDS, half=LEVEL_HALF, mn=LEVEL_MIN):
-    """(bounded k, raw k) with k = sum(w * actual) / sum(w * forecast), w = 0.5 ** (age / half-life); 1.0 below `mn` days.
+    """(bounded k, raw k); 1.0 below `mn` days. k is the median of the daily actual / forecast ratios, weighted by
+    forecast * 0.5 ** (age / half-life): the k that minimises the weighted absolute error. One badly missed day therefore
+    does not drag the level of the next two weeks, as it did with sum(w * actual) / sum(w * forecast).
     `f` MUST be the raw forecast (before k). Measured on the published forecast, k only sees its own residual and drifts
     back to 1 (see tests/test_level.py)."""
     y, f, age = np.asarray(y, float), np.asarray(f, float), np.asarray(age, float)
-    if len(y) < mn or f.sum() <= 0:
+    y, f, age = y[f > 0], f[f > 0], age[f > 0]
+    if len(y) < mn:
         return 1.0, 1.0
-    w = 0.5 ** (age / half)
-    raw = float((w * y).sum() / (w * f).sum())
+    ratio, w = y / f, f * 0.5 ** (age / half)
+    o = np.argsort(ratio, kind='stable')
+    cum = np.cumsum(w[o])
+    raw = float(ratio[o][np.searchsorted(cum, cum[-1] / 2)])
     return min(max(raw, bounds[0]), bounds[1]), raw
 
 
@@ -149,6 +155,21 @@ def load_horizon(path: str) -> dict:
             if isinstance(v, dict) and isinstance(v.get('bins'), dict) and v.get('step')}
 
 
+def write_json(path: str, data: dict) -> None:
+    """Written next to it, then renamed over it: a run reading it meanwhile, or a crash halfway, never sees half a file."""
+    tmp = f'{path}.{os.getpid()}.tmp'
+    try:
+        with open(tmp, 'w') as fh:
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
 class Engine:
     def __init__(self, cfg: Config, ha=None):
         self.cfg = cfg
@@ -157,6 +178,7 @@ class Engine:
         self.db_path = cfg.path('roofcast.db')
         self.cal_path = cfg.path('calibration.json')
         self.hz_path = cfg.path('horizon.json')
+        self.map_path = cfg.path('shadowmap.json')
         self.cache = cfg.path('cache')
         os.makedirs(self.cache, exist_ok=True)
         self.horizon = load_horizon(self.hz_path) if cfg.horizon_mask else {}
@@ -189,12 +211,13 @@ class Engine:
                                        primary key(issue, provider, target));
         create table if not exists actual(hour integer primary key, total real, soc real, grid real);
         create table if not exists quality(day text, provider text, lead text, fc_kwh real, real_kwh real,
-                                           primary key(day, provider, lead));''')
+                                           primary key(day, provider, lead));''' + shadowmap.SCHEMA)
         return c
 
     # ------------------------------------------------------------ PV physics
-    def pv(self, df: pd.DataFrame, horizon: dict | None = None) -> pd.DataFrame:
-        """kWh per hour for each array, before calibration. Hours before an array's `since` are 0 (array not installed)."""
+    def pv(self, df: pd.DataFrame, horizon: dict | None = None, beam: float = 1.0) -> pd.DataFrame:
+        """kWh per hour for each array, before calibration. Hours before an array's `since` are 0 (array not installed).
+        `beam` scales the direct part: beam=0 leaves the diffuse and reflected light, on every face."""
         horizon = self.horizon if horizon is None else horizon
         idx = df.index
         mid = idx + pd.Timedelta(minutes=30)
@@ -215,7 +238,7 @@ class Engine:
                     dni_extra=ext, model='perez', airmass=am)
                 iam = pvlib.iam.physical(pvlib.irradiance.aoi(f.tilt, f.azimuth, sp.apparent_zenith, sp.azimuth)).fillna(0)
                 # The horizon mask only cuts the DIRECT beam; diffuse light still reaches a shaded panel.
-                eff = poa.poa_direct * iam * hmask(mask, sp.azimuth, 90 - sp.apparent_zenith) + poa.poa_diffuse
+                eff = beam * poa.poa_direct * iam * hmask(mask, sp.azimuth, 90 - sp.apparent_zenith) + poa.poa_diffuse
                 tc = pvlib.temperature.faiman(poa.poa_global, df.temperature_2m, df.wind_speed_10m.fillna(7) / 3.6)
                 tot = tot + (f.kwp * eff / 1000 * (1 - 0.0029 * (tc - 25))).clip(lower=0).fillna(0)
             out[a.name] = tot.where(self.active(a, idx), 0.0)
@@ -431,29 +454,36 @@ class Engine:
             cal['coverage'] = self.band_coverage(c, a)
         except Exception as e:      # a diagnostic: never block the calibration
             log('band coverage failed:', e)
-        # written next to it, then renamed over it: a run reading it meanwhile, or a crash halfway, never sees half a file
-        tmp = f'{self.cal_path}.{os.getpid()}.tmp'
-        try:
-            with open(tmp, 'w') as fh:
-                json.dump(cal, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self.cal_path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            raise
+        write_json(self.cal_path, cal)
         log('calibration:', len(cal['models']), 'model x lead,', cal['quantiles'], 'k =', cal['level']['k'])
         c.executemany('insert or replace into actual(hour, total, soc, grid) values(?,?,?,?)',
                       [(int(t.timestamp()), _f(r.total), _f(r.soc), _f(r.grid)) for t, r in raw.iterrows()])
+        if cfg.shadow_map:
+            try:
+                self.learn_map(c, a, start, end)
+            except Exception as e:      # never block the normal calibration
+                log('shadow map: not learned tonight:', e)
         # Keep the archive bounded. k reads issues from the last LEVEL_DAYS + 3 days; invalid_hours only needs the
         # short-lead rows (last issue before each target); quality reads table out, not nwp.
         cut = int((self.now() - pd.Timedelta(days=NWP_KEEP_DAYS)).timestamp())
         c.execute('delete from nwp where issue < ? and lead_h > 1', (cut,))
+        c.execute('delete from trial where issue < ?', (cut,))
         c.commit()
         self.quality(c)
         c.close()
         return 0
+
+    def learn_map(self, c, a: pd.DataFrame, start: str, end: str) -> None:
+        """Tonight's map, its own level k, and whether it may replace the normal forecast (shadowmap.decide)."""
+        old = shadowmap.load(self.map_path, self.now()) or {}
+        s = shadowmap.learn(self, a, start, end)
+        t = shadowmap.scored(self, c, a)
+        d = t.groupby('day')[['raw', 'y']].sum()
+        k, raw_k = level_factor(d.y, d.raw, [(self.now().tz_convert(self.tz).date() - x).days for x in d.index])
+        s['k'] = round(k, 4)
+        s['decision'] = shadowmap.decide(t, bool((old.get('decision') or {}).get('use')))
+        write_json(self.map_path, s)
+        log('shadow map:', len(s['arrays']), 'of', len(self.cfg.arrays), 'arrays, k =', s['k'], s['decision'])
 
     def level_day_ahead(self, c, a: pd.DataFrame, days: int = LEVEL_DAYS) -> pd.DataFrame:
         """Per local day: y = actual, f = mean of the raw archived members (before k) of the last issue before 21:00 the
@@ -600,6 +630,8 @@ class Engine:
         d0, d1, d2, d3 = local_days(now, self.tz)
         c = self.db()
         members, status, per_array = {}, {}, {x.name: {} for x in cfg.arrays}
+        smap = shadowmap.load(self.map_path, now) if cfg.shadow_map else None
+        map_members, map_per_array = {}, {x.name: {} for x in cfg.arrays}
         calibrated = bool(cal['models'])
         for m in cfg.models:
             if calibrated and not any(f'{m}|{lead}' in cal['models'] for lead in (0, 1)):
@@ -624,6 +656,14 @@ class Engine:
                     per_array[x.name][m] = p
                     tot = tot + p
                 members[m] = tot          # clipped only after k: clip(mean x k), not clip(mean(clip)) x k
+                if smap:
+                    try:
+                        per = shadowmap.member(self, smap, m, df, lead0, {n: v[m] for n, v in per_array.items()})
+                        for n, p in per.items():
+                            map_per_array[n][m] = p
+                        map_members[m] = sum(per.values())
+                    except Exception as e:
+                        log('shadow map:', m, 'failed:', e)
                 status[m] = 'ok'
                 # archived RAW: before k and before the AC clip, so level k can be measured without feedback
                 c.executemany('insert or replace into nwp values(?,?,?,?,?,?,?,?,?,?,?)',
@@ -643,8 +683,23 @@ class Engine:
         M = pd.DataFrame(members)
         n = M.notna().sum(axis=1)
         q = cal['quantiles']
-        base = M.mean(axis=1, skipna=True) * K / max(q['p50'], 0.5)      # bands from the unclipped expectation
-        Q = pd.DataFrame({k: (base * q[k]).clip(upper=cfg.ac_limit_kw) for k in ('p10', 'p25', 'p50', 'p90')})
+
+        def bands(mean, k, q):
+            base = mean * k / max(q['p50'], 0.5)                         # bands from the unclipped expectation
+            return pd.DataFrame({p: (base * q[p]).clip(upper=cfg.ac_limit_kw) for p in ('p10', 'p25', 'p50', 'p90')})
+        Q = bands(M.mean(axis=1, skipna=True), K, q)
+        map_info = {'enabled': cfg.shadow_map, 'published': False, **((smap or {}).get('decision') or {})}
+        if map_members and set(map_members) == set(members):             # same weather models on both sides, or no comparison
+            try:
+                raw = pd.DataFrame(map_members).mean(axis=1, skipna=True)
+                QM = bands(raw, min(max(float(smap['k']), LEVEL_BOUNDS[0]), LEVEL_BOUNDS[1]), smap['quantiles'])
+                c.executemany('insert or replace into trial values(?,?,?,?,?)',
+                              [(issue, int(t.timestamp()), _f(raw[t]), _f(QM.p50[t]), _f(Q.p50[t])) for t in Q.index if t >= now.floor('h')])
+                if cfg.shadow_map_publish and map_info.get('use') and QM.notna().equals(Q.notna()):
+                    Q, q, per_array = QM, smap['quantiles'], map_per_array
+                    map_info['published'] = True
+            except Exception as e:
+                log('shadow map failed, normal forecast published:', e)
         fut = Q[Q.index >= now.floor('h') - pd.Timedelta(hours=1)]
         c.executemany('insert or replace into out values(?,?,?,?,?,?,?)',
                       [(issue, int(t.timestamp()), r.p10, r.p25, r.p50, r.p90, int(n[t])) for t, r in fut.iterrows()])
@@ -675,7 +730,7 @@ class Engine:
                   'generated_at': now.isoformat(), 'models_ok': sum(1 for v in status.values() if v == 'ok'), 'models': status,
                   'calibration': cal.get('generated'), 'calibration_hours': cal.get('n_hours', 0),
                   'level_factor': cal.get('level') or {'k': 1.0}, 'quantiles_fallback': bool(q.get('fallback')), 'knmi': knmi,
-                  'band_coverage': cal.get('coverage') or {}}
+                  'band_coverage': cal.get('coverage') or {}, **({'shadow_map': map_info} if cfg.shadow_map else {})}
         self.ha.set_state(cfg.sensor_today, dsum(d0, 'p50'), {
             **common, 'friendly_name': 'PV forecast today (P50)', 'p10': dsum(d0, 'p10'), 'p25': dsum(d0, 'p25'),
             'p90': dsum(d0, 'p90'), 'detailedForecast': detailed, **({'per_array': per} if per else {}), **qs})
