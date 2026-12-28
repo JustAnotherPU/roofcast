@@ -192,7 +192,7 @@ What to know:
 - Hours at almost nothing while the map expects production (a fault, snow on the panels) are left out, and so are runs of three or more identical values (a stuck sensor, output held at a limit). An array that loses half its output for a few days is not recognised.
 - The map replaces the horizon mask in its own forecast. The normal forecast keeps using `horizon.json`.
 
-It was tested on one roof in Belgium, shaded on two sides, by replaying 114 days of day-ahead forecasts. The hourly error went from 28.0 to 26.6 % (95 % interval of the difference: 0.8 to 2.1 points). Most of that came after 20 October, with the sun low. A roof with little shade has less to gain. If you try it on yours, your two error figures are welcome in an issue.
+It was tested on one roof in Belgium, shaded on two sides, by replaying 114 days of day-ahead forecasts. The hourly error went from 28.0 to 26.6 % (95 % interval of the difference: 0.8 to 2.1 points). The comparison is with a replay of the normal method without a horizon mask, on two of the arrays. The same days were used to choose the settings, so expect less. Most of the gain came after 20 October, with the sun low, and a roof with little shade has less to gain. If you try it on yours, your two error figures are welcome in an issue.
 
 ## KNMI nowcast (optional)
 

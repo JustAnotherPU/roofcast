@@ -190,6 +190,25 @@ def test_the_database_is_free_while_the_map_is_learned(cfg, monkeypatch):
     assert eng.learn() == 0 and seen[0] > 1000 and S.load(eng.map_path, NOW)
 
 
+def test_missing_weather_is_unknown_not_dark(cfg, monkeypatch):
+    """One of three models has no data for a month: neither the map nor that model's level may move."""
+    def levels(gap):
+        eng = make(cfg, monkeypatch)
+        fetch, m = eng.fetch_prev_runs, cfg.models[0]
+
+        def holed(model, lead, start, end):
+            w = fetch(model, lead, start, end)
+            if gap and model == m:
+                w.loc[days(w, 5, 35), E.VARS] = np.nan
+            return w
+        monkeypatch.setattr(eng, 'fetch_prev_runs', holed)
+        assert eng.learn() == 0
+        s = S.load(eng.map_path, NOW)
+        return s['level'][f'{m}|1']['south'], s['arrays']['south']['b'].sum(), error(eng)
+    (g0, b0, e0), (g1, b1, e1) = levels(False), levels(True)
+    assert g1 == pytest.approx(g0, rel=0.05) and b1 == pytest.approx(b0, rel=0.05) and e1 < 8
+
+
 def test_new_array_keeps_its_normal_forecast(cfg, monkeypatch):
     cfg.arrays[1].since = NOW.normalize() - pd.Timedelta(days=6)
     eng = make(cfg, monkeypatch)

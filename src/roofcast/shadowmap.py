@@ -80,7 +80,9 @@ def parts(eng, df: pd.DataFrame) -> pd.DataFrame:
     full, rest = eng.pv(df, horizon={}), eng.pv(df, horizon={}, beam=0.0)
     out = {'el': full.el, 'saz': full.saz}
     for a in eng.cfg.arrays:
-        out[a.name + '_b'], out[a.name + '_d'] = full[a.name] - rest[a.name], rest[a.name]
+        # pv() gives 0 where the weather is missing: that is unknown, not dark
+        out[a.name + '_b'] = (full[a.name] - rest[a.name]).where(full.has_nwp)
+        out[a.name + '_d'] = rest[a.name].where(full.has_nwp)
     return pd.DataFrame(out)
 
 
@@ -94,7 +96,8 @@ def learn(eng, a: pd.DataFrame, start: str, end: str) -> dict:
                 past[f'{m}|{lead}'] = parts(eng, eng.fetch_prev_runs(m, lead, start, end).reindex(a.index).interpolate(limit=2))
             except Exception:
                 pass                                     # already logged by Engine.learn()
-    # The mean of the day-ahead models is the weather the map is learned on. Satellite weather was tried: no better.
+    # Learned on the mean of the day-ahead models. Satellite weather was tried on one roof: the same over 114 days
+    # (better with the sun low, worse in September), and it is not available everywhere.
     sky = pd.concat([p for key, p in past.items() if key.endswith('|1')]).groupby(level=0).mean()
     age = ((a.index[-1] - a.index) / pd.Timedelta(days=1)).values
     maps = {}
