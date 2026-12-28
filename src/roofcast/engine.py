@@ -458,11 +458,6 @@ class Engine:
         log('calibration:', len(cal['models']), 'model x lead,', cal['quantiles'], 'k =', cal['level']['k'])
         c.executemany('insert or replace into actual(hour, total, soc, grid) values(?,?,?,?)',
                       [(int(t.timestamp()), _f(r.total), _f(r.soc), _f(r.grid)) for t, r in raw.iterrows()])
-        if cfg.shadow_map:
-            try:
-                self.learn_map(c, a, start, end)
-            except Exception as e:      # never block the normal calibration
-                log('shadow map: not learned tonight:', e)
         # Keep the archive bounded. k reads issues from the last LEVEL_DAYS + 3 days; invalid_hours only needs the
         # short-lead rows (last issue before each target); quality reads table out, not nwp.
         cut = int((self.now() - pd.Timedelta(days=NWP_KEEP_DAYS)).timestamp())
@@ -470,6 +465,11 @@ class Engine:
         c.execute('delete from trial where issue < ?', (cut,))
         c.commit()
         self.quality(c)
+        if cfg.shadow_map:              # after the commit: it takes a while, and a run() meanwhile needs the database
+            try:
+                self.learn_map(c, a, start, end)
+            except Exception as e:      # never block the normal calibration
+                log('shadow map: not learned tonight:', e)
         c.close()
         return 0
 
@@ -692,11 +692,11 @@ class Engine:
         if map_members and set(map_members) == set(members):             # same weather models on both sides, or no comparison
             try:
                 raw = pd.DataFrame(map_members).mean(axis=1, skipna=True)
-                QM = bands(raw, min(max(float(smap['k']), LEVEL_BOUNDS[0]), LEVEL_BOUNDS[1]), smap['quantiles'])
+                QM = bands(raw, min(max(float(smap['k']), LEVEL_BOUNDS[0]), LEVEL_BOUNDS[1]), q)
                 c.executemany('insert or replace into trial values(?,?,?,?,?)',
                               [(issue, int(t.timestamp()), _f(raw[t]), _f(QM.p50[t]), _f(Q.p50[t])) for t in Q.index if t >= now.floor('h')])
                 if cfg.shadow_map_publish and map_info.get('use') and QM.notna().equals(Q.notna()):
-                    Q, q, per_array = QM, smap['quantiles'], map_per_array
+                    Q, per_array = QM, map_per_array
                     map_info['published'] = True
             except Exception as e:
                 log('shadow map failed, normal forecast published:', e)

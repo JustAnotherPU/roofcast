@@ -1,8 +1,8 @@
 """Optional shadow map: what part of the direct sun reaches each array, for every sun position seen so far.
 
-Per array: actual = kd * diffuse + T(azimuth, elevation) * beam, learned nightly on satellite weather (what the sky really
-did), so forecast errors do not end up in the map. T is a local average around each sun position; where little was seen it
-goes back to the array's mean. Each weather model then gets its own level, from its own past forecasts.
+Per array: actual = kd * diffuse + T(azimuth, elevation) * beam, learned nightly on the mean of the day-ahead weather models.
+T is a local average around each sun position. Each weather model then gets its own level, from its own past forecasts. At
+sun positions hardly seen before (every spring, with 150 days of history) the result goes back to the normal forecast.
 The normal forecast is always computed too. Both are archived before the fact, and `decide` compares them on those records.
 """
 from __future__ import annotations
@@ -12,17 +12,15 @@ import os
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import nnls
 
-SATELLITE_URL = 'https://satellite-api.open-meteo.com/v1/archive'
-SATELLITE_MODEL = 'satellite_radiation_seamless'
-RAD = ['shortwave_radiation', 'direct_normal_irradiance', 'diffuse_radiation']
 WIDTH_AZ, WIDTH_EL = 5.0, 3.0                # width of the local average, degrees
 RIDGE = 0.02                                 # x kWp^2: weight of the array's mean against the local hours
 T_MAX = 1.3
 HALF_LIFE = 60.0                             # days: trees grow, leaves fall
+KEEP_HALF_LIVES = 5                          # older hours weigh under 3 %, and memory grows with the square of the hours
 MIN_HOURS = 150                              # fewer usable hours than this: the array keeps its normal forecast
-DEAD = 0.1                                   # an hour below this share of what the map expects there is a fault or snow
+DEAD = 0.03                                  # an hour below this share of what the map expects there is a fault or snow
+FLAT = 0.05                                  # x kWp: below it, equal hours are a coarse sensor, not a stuck one
 LEVEL_RANGE = (0.3, 1.5)                     # level of a model outside this: the array keeps its normal forecast
 MAX_AGE_DAYS = 3
 SCORE_DAYS, RECENT_DAYS, MIN_SCORE_DAYS = 28, 7, 14
@@ -30,34 +28,35 @@ START_BELOW, STOP_RECENT = 0.97, 1.10        # map error / normal error: take ov
 
 
 # ---------------------------------------------------------------- the map of one array
-def transmission(e: dict, az, el) -> np.ndarray:
-    """Share of the direct beam that reaches the array at each sun position."""
+def transmission(e: dict, az, el) -> tuple[np.ndarray, np.ndarray]:
+    """(share of the direct beam that reaches the array, how well that is known from 0 to 1) at each sun position."""
     az, el = np.asarray(az, float)[:, None], np.asarray(el, float)[:, None]
     # wrapped: south of the equator the midday sun crosses north, 359 -> 0
     da = (az - e['az'] + 180) % 360 - 180
     # high in the sky a degree of azimuth is a small move; below 40 deg of elevation nothing changes
     da = da * np.minimum(1, np.cos(np.radians(el)) / np.cos(np.radians(40)))
     w = np.exp(-.5 * (da / WIDTH_AZ) ** 2 - .5 * ((el - e['el']) / WIDTH_EL) ** 2) * e['w']
-    ridge = e['ridge']
-    return np.clip((w @ (e['b'] * e['r']) + ridge * e['t0']) / (w @ e['b'] ** 2 + ridge), 0, T_MAX)
+    ridge, seen = e['ridge'], w @ e['b'] ** 2
+    return np.clip((w @ (e['b'] * e['r']) + ridge * e['t0']) / (seen + ridge), 0, T_MAX), seen / (seen + ridge)
 
 
 def output(e: dict, az, el, b, d) -> np.ndarray:
-    return transmission(e, az, el) * np.asarray(b, float) + e['kd'] * np.asarray(d, float)
+    return transmission(e, az, el)[0] * np.asarray(b, float) + e['kd'] * np.asarray(d, float)
 
 
-def flat(y: np.ndarray) -> np.ndarray:
-    """Hours in a run of 3 or more identical non-zero values: a stuck sensor, or output held at a limit."""
+def flat(y: np.ndarray, above: float) -> np.ndarray:
+    """Hours in a run of 3 or more identical values: a stuck sensor, or output held at a limit."""
     run = pd.Series(y).groupby((pd.Series(y) != pd.Series(y).shift()).cumsum()).transform('size').values
-    return (run >= 3) & (y > 0)
+    return (run >= 3) & (y > above)
 
 
 def fit(b, d, y, az, el, age, kwp: float, half: float = HALF_LIFE, ridge: float = RIDGE, robust: bool = True) -> dict | None:
     """b, d: modelled direct and diffuse kWh of consecutive hours; y: measured, NaN when unusable; age in days."""
+    from scipy.optimize import nnls              # comes with pvlib; only loaded when the map is used
     b, d, y, az, el, age = (np.asarray(v, float) for v in (b, d, y, az, el, age))
     ok = np.isfinite(b + d + y) & (el > 0) & (b + d > 0.003 * kwp)
     if robust:
-        ok &= ~flat(y)
+        ok &= ~flat(y, FLAT * kwp)
     for _ in range(10):                      # each pass can uncover faults the previous one hid; 2 or 3 are usual
         if ok.sum() < MIN_HOURS:
             return None
@@ -66,10 +65,10 @@ def fit(b, d, y, az, el, age, kwp: float, half: float = HALF_LIFE, ridge: float 
         e = {'t0': t0, 'kd': kd, 'ridge': ridge * kwp ** 2, 'az': az[ok], 'el': el[ok], 'b': b[ok], 'r': y[ok] - kd * d[ok], 'w': w, 'ok': ok}
         if robust:
             # Relative to the map itself: a position that is always dark has a low expectation and stays in.
-            seen = np.isfinite(b + d + y)
-            want = np.where(seen, output(e, az, el, np.where(seen, b, 0), np.where(seen, d, 0)), 0)
-            dead = ok & (y < DEAD * want) & (want > 0.02 * kwp)
-            ok = ok & ~dead
+            want = output(e, az[ok], el[ok], b[ok], d[ok])
+            keep = ok.copy()
+            keep[ok] = ~((y[ok] < DEAD * want) & (want > 0.02 * kwp))
+            ok = keep
         if len(e['b']) == ok.sum():
             break
     return e
@@ -85,34 +84,18 @@ def parts(eng, df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def satellite(eng, start: str, end: str) -> pd.DataFrame:
-    from .engine import om_frame, om_get
-    f = os.path.join(eng.cache, f'satellite_{start}_{end}.json')
-    if not os.path.exists(f):
-        r = om_get(SATELLITE_URL, dict(latitude=eng.cfg.latitude, longitude=eng.cfg.longitude, hourly=','.join(RAD),
-                                       models=SATELLITE_MODEL, start_date=start, end_date=end, timezone='UTC'), timeout=180)
-        with open(f, 'w') as fh:
-            json.dump(r.json(), fh)
-    with open(f) as fh:
-        s = om_frame(json.load(fh)['hourly'], model='satellite')[RAD]
-    if s.shortwave_radiation.notna().sum() == 0:
-        raise ValueError('no satellite data at this location')
-    return s
-
-
 def learn(eng, a: pd.DataFrame, start: str, end: str) -> dict:
     """a: measured hours as Engine.learn() left them (ok / okb already exclude curtailment, outages and clipping)."""
-    from .engine import quantiles_from_ratios
-    sat = satellite(eng, start, end).reindex(a.index)
+    a = a[a.index >= a.index[-1] - pd.Timedelta(days=KEEP_HALF_LIVES * HALF_LIFE)]
     past = {}
     for m in eng.cfg.models:
         for lead in (0, 1):
             try:
-                past[f'{m}|{lead}'] = eng.fetch_prev_runs(m, lead, start, end).reindex(a.index).interpolate(limit=2)
+                past[f'{m}|{lead}'] = parts(eng, eng.fetch_prev_runs(m, lead, start, end).reindex(a.index).interpolate(limit=2))
             except Exception:
                 pass                                     # already logged by Engine.learn()
-    air = pd.concat(list(past.values())).groupby(level=0).mean()
-    sky = parts(eng, air.assign(**{c: sat[c] for c in RAD}))
+    # The mean of the day-ahead models is the weather the map is learned on. Satellite weather was tried: no better.
+    sky = pd.concat([p for key, p in past.items() if key.endswith('|1')]).groupby(level=0).mean()
     age = ((a.index[-1] - a.index) / pd.Timedelta(days=1)).values
     maps = {}
     for x in eng.cfg.arrays:
@@ -122,32 +105,19 @@ def learn(eng, a: pd.DataFrame, start: str, end: str) -> dict:
             maps[x.name] = e
     if not maps:
         raise ValueError(f'no array has {MIN_HOURS} usable hours yet')
-    level, day_ahead = {}, {}
-    for key, w in past.items():
-        p = parts(eng, w)
+    level = {}
+    for key, p in past.items():
         level[key] = {}
-        tot = pd.Series(0.0, index=a.index)
         for n, e in maps.items():
             k = e['ok']
             f = output(e, p.saz[k], p.el[k], p[n + '_b'][k], p[n + '_d'][k])
             g = np.isfinite(f)
-            y = a[n].values[k]
             if (e['w'][g] * f[g]).sum() <= 0:
                 continue
-            v = float((e['w'][g] * y[g]).sum() / (e['w'][g] * f[g]).sum())
+            v = float((e['w'][g] * a[n].values[k][g]).sum() / (e['w'][g] * f[g]).sum())
             if LEVEL_RANGE[0] < v < LEVEL_RANGE[1]:
                 level[key][n] = v
-                tot += v * output(e, p.saz, p.el, p[n + '_b'], p[n + '_d'])
-        if key.endswith('|1') and len(level[key]) == len(eng.cfg.arrays):
-            day_ahead[key] = tot
-    q = pd.Series(dtype=float)
-    if day_ahead:
-        E = pd.DataFrame(day_ahead).mean(axis=1).clip(upper=eng.cfg.ac_limit_kw)
-        ok = a.ok & E.notna()
-        d = pd.DataFrame({'f': E[ok], 'y': a.total[ok]}).groupby(a.index[ok].tz_convert(eng.tz).date).sum()
-        d = d[d.f > eng.min_day_kwh]
-        q = d.y / d.f
-    return {'generated': eng.now().isoformat(), 'level': level, 'quantiles': quantiles_from_ratios(q),
+    return {'generated': eng.now().isoformat(), 'level': level,
             'arrays': {n: {k: (np.round(v, 5).tolist() if isinstance(v, np.ndarray) else float(v)) for k, v in e.items() if k != 'ok'}
                        for n, e in maps.items()}}
 
@@ -165,7 +135,7 @@ def load(path: str, now: pd.Timestamp) -> dict | None:
                 e[k] = np.asarray(e[k], float)
                 if not np.isfinite(e[k]).all():
                     return None
-        float(s['quantiles']['p50'])
+        float(s['k'])
         return s
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -178,12 +148,13 @@ def member(eng, s: dict, model: str, df: pd.DataFrame, lead0, normal: dict) -> d
     for x in eng.cfg.arrays:
         v = normal[x.name].copy()
         if x.name in s['arrays']:
-            f = pd.Series(output(s['arrays'][x.name], p.saz, p.el, p[x.name + '_b'], p[x.name + '_d']), index=df.index)
-            f = f.where(p.el > 0, 0.0) if f.notna().any() else f
+            e = s['arrays'][x.name]
+            f = pd.Series(output(e, p.saz, p.el, p[x.name + '_b'], p[x.name + '_d']), index=df.index)
+            known = transmission(e, p.saz, p.el)[1]
             for lead, sel in ((0, lead0), (1, ~lead0)):
                 g = (s['level'].get(f'{model}|{lead}') or s['level'].get(f'{model}|{1 - lead}') or {}).get(x.name)
                 if g:
-                    v[sel] = (f * g)[sel].fillna(v[sel])
+                    v[sel] = (known * f * g + (1 - known) * v)[sel].fillna(v[sel])
         out[x.name] = v
     return out
 

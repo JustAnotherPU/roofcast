@@ -25,7 +25,7 @@ On the author's roof, over the last 30 days, the day-ahead error (WMAPE of daily
 - pvlib per array: Perez transposition, physical IAM, Faiman cell temperature, a simple temperature coefficient.
 - Nightly calibration per array, per model and per lead day (today or day-ahead), trained on the Open-Meteo Previous Runs API, so each model is judged on the forecast it really gave a day earlier, not on its analysis. The calibration has a level and a shape over solar azimuth x elevation bins. Sparse bins are pulled back toward the level.
 - Optional horizon mask per array, learned from clear days. It only removes part of the direct beam. Diffuse light still reaches a shaded panel.
-- Optional shadow map per array, learned from satellite weather and your own production. It is scored next to the normal forecast before it can replace it (see below).
+- Optional shadow map per array, learned from your own production. It is scored next to the normal forecast before it can replace it (see below).
 - Rolling level factor k: median of actual / forecast over the last 28 days, half-life 14 days, bounded to 0.85 to 1.10. It is measured on the archived raw day-ahead members, before k. If you measure it on the published forecast instead, k only sees its own residual and drifts back to 1 (there is a test for that).
 - P10, P25, P50 and P90 as fixed multipliers learned from past daily actual / forecast ratios.
 - Hours where the measurement is wrong are left out of learning: inverter at zero while the forecast expected real output, values above the physical cap, and, if you configure it, hours where a full battery may have throttled the PV.
@@ -173,7 +173,7 @@ Everything goes into `data_dir/roofcast.db`. With 8 models and a run every 15 mi
 
 ## Shadow map (optional)
 
-Trees, chimneys and neighbouring houses take the direct sun at some hours and leave the diffuse light. The shadow map learns, for every sun position seen so far, how much of the direct sun reaches each array. It uses satellite weather for the past, so a wrong weather forecast is not mistaken for shade.
+Trees, chimneys and neighbouring houses take the direct sun at some hours and leave the diffuse light. The shadow map learns, for every sun position seen so far, how much of the direct sun reaches each array. It only needs what RoofCast already uses: your measured production and the archived day-ahead forecasts.
 
 ```yaml
 shadow_map:
@@ -183,18 +183,16 @@ shadow_map:
 
 Start with `publish: false`. The `shadow_map` attribute of both sensors shows `days`, `map_error_pct` and `normal_error_pct`: the hourly error of the two day-ahead forecasts, both archived the evening before.
 
-With `publish: true` the map takes over after at least 14 scored days, when its error over the last 28 days is at least 3 % below the normal one (32.0 against 33.0, for example). The normal forecast comes back when the map is worse over 28 days, or more than 10 % worse over the last 7. It also comes back when the map is older than 3 days, or can't be read or computed. The P10 to P90 band follows the forecast that is published.
+With `publish: true` the map takes over after at least 14 scored days, when its error over the last 28 days is at least 3 % below the normal one (32.0 against 33.0, for example). The normal forecast comes back when the map is worse over 28 days, or more than 10 % worse over the last 7. It also comes back when the map is older than 3 days, or can't be read or computed. When the two are about equal, expect a switch now and then.
 
-What it needs, and what it leaves out:
+What to know:
 
-- Satellite data at your location. Open-Meteo had it for the places tried in Europe, Africa, India, New York and Sao Paulo in December 2026, and not for Sydney, Auckland or Tokyo. Without it you keep the normal forecast.
-- 150 usable hours per array. An array with fewer keeps its normal forecast inside the total.
-- Hours far below what the map expects at that sun position (a fault, snow on the panels) and runs of three or more identical values (a stuck sensor, output held at a limit) are left out.
-- A sun position never seen gets the average of the array. After winter the high sun is new, so expect the map to need some weeks in spring.
+- An array needs 150 usable hours. With fewer it keeps its normal forecast inside the total.
+- At a sun position never seen before, the forecast stays the normal one. With 150 days of history that covers most of the day from about March to June in northern Europe.
+- Hours at almost nothing while the map expects production (a fault, snow on the panels) are left out, and so are runs of three or more identical values (a stuck sensor, output held at a limit). An array that loses half its output for a few days is not recognised.
+- The map replaces the horizon mask in its own forecast. The normal forecast keeps using `horizon.json`.
 
-It replaces the horizon mask in its own forecast. The normal forecast keeps using `horizon.json`.
-
-It was tested on one roof in Belgium, with shade on two sides, between October and December 2026. If you try it on yours, your two error figures are welcome in an issue.
+It was tested on one roof in Belgium, shaded on two sides, by replaying 114 days of day-ahead forecasts. The hourly error went from 28.0 to 26.6 % (95 % interval of the difference: 0.8 to 2.1 points). Most of that came after 20 October, with the sun low. A roof with little shade has less to gain. If you try it on yours, your two error figures are welcome in an issue.
 
 ## KNMI nowcast (optional)
 

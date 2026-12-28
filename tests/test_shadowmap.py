@@ -46,7 +46,7 @@ class Resp:
         return self.data
 
 
-def make(cfg, monkeypatch, now=NOW, spoil=None, satellite=True):
+def make(cfg, monkeypatch, now=NOW, spoil=None):
     cfg.models = cfg.models[:3]
     cfg.history_days = DAYS - 2
     cfg.shadow_map = True
@@ -60,15 +60,12 @@ def make(cfg, monkeypatch, now=NOW, spoil=None, satellite=True):
     eng.ha.stats = {a.entities[0]: past[a.name] * 1000 for a in cfg.arrays}
 
     def om_get(url, params, **k):
-        sat = url == S.SATELLITE_URL
-        if sat and not satellite:
-            raise RuntimeError('HTTP 400: No data is available for this location')
         h = {'time': [(t + pd.Timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M') for t in w.index]}
         g = np.random.default_rng(sum(map(ord, params['models'])))             # each model misses in its own way, the same on every call
-        err = 1 if sat else np.repeat(g.uniform(0.8, 1.2, DAYS + 5), 24)      # the satellite does not miss
+        err = np.repeat(g.uniform(0.8, 1.2, DAYS + 5), 24)
         for v in params['hourly'].split(','):
             base = v.split('_previous_day')[0]
-            h[v] = (w[base] * (err if base in S.RAD else 1)).tolist()
+            h[v] = (w[base] * (err if base in E.VARS[:3] else 1)).tolist()
         return Resp({'hourly': h})
     monkeypatch.setattr(E, 'om_get', om_get)
     return eng
@@ -93,7 +90,7 @@ def test_the_map_finds_the_obstacle(cfg, monkeypatch):
     eng = make(cfg, monkeypatch)
     assert eng.learn() == 0
     e = S.load(eng.map_path, NOW)['arrays']['south']
-    dark, light = S.transmission(e, [120, 200], [14, 24]) / 0.9
+    dark, light = S.transmission(e, [120, 200], [14, 24])[0] / 0.9
     assert dark < 0.35 and light == pytest.approx(1, abs=0.05)
     assert error(eng) < 6
 
@@ -133,7 +130,7 @@ def test_always_dark_position_is_not_a_fault():
     az, el = np.tile([100.0, 180.0], n // 2), np.full(n, 15.0)
     b, d = g.uniform(0.5, 2, n), np.full(n, 0.05)
     e = S.fit(b, d, b * (az > 150) + d, az, el, np.arange(n) / 10, 4.0)
-    assert S.transmission(e, [100], [15])[0] < 0.1 and e['ok'].all()
+    assert S.transmission(e, [100], [15])[0][0] < 0.1 and e['ok'].all()
 
 
 def test_kept_hours_match_the_map_however_many_passes():
@@ -146,12 +143,51 @@ def test_kept_hours_match_the_map_however_many_passes():
         assert all(len(e[k]) == e['ok'].sum() for k in ('az', 'el', 'b', 'r', 'w'))
 
 
-def test_no_satellite_keeps_the_normal_forecast(cfg, monkeypatch):
-    eng = make(cfg, monkeypatch, satellite=False)
+def test_no_history_keeps_the_normal_forecast(cfg, monkeypatch):
+    monkeypatch.setattr(S, 'MIN_HOURS', 10_000)
+    eng = make(cfg, monkeypatch)
     assert eng.learn() == 0 and eng.load_cal()                        # calibration unharmed
     assert S.load(eng.map_path, NOW) is None
     assert eng.run() == 0
     assert eng.ha.states['sensor.pv_forecast_today'][1]['shadow_map'] == {'enabled': True, 'published': False}
+
+
+def test_unseen_sun_position_keeps_the_normal_forecast(cfg, monkeypatch):
+    """Learned from late July to October: at noon the December sun is 12 degrees lower than anything seen."""
+    eng = make(cfg, monkeypatch)
+    eng.learn()
+    s = S.load(eng.map_path, NOW)
+    for day, same in (('2026-12-21', True), ('2026-10-25', False)):
+        df = clear_sky_weather(cfg, day + ' 12:00', 1)
+        normal = {n: pd.Series(1.0, index=df.index) for n in ('south', 'west')}
+        v = S.member(eng, s, cfg.models[0], df, np.ones(1, bool), normal)['south'].iloc[0]
+        assert (abs(v - 1) < 0.1) == same, (day, v)
+
+
+def test_very_dark_position_and_coarse_sensor_stay_in():
+    g = np.random.default_rng(0)
+    n = 800
+    az, el = np.tile([100.0, 180.0], n // 2), np.full(n, 15.0)
+    b = g.uniform(0.5, 2, n)
+    y = b * np.where(az > 150, 1, 0.05)
+    e = S.fit(b, np.zeros(n), y, az, el, np.arange(n) / 10, 4.0)
+    assert e['ok'].mean() > 0.99 and S.transmission(e, [100], [15])[0] < 0.1
+    low = np.round(g.uniform(0, 0.15, n), 1)                          # 0.1 kWh steps on 4 kWp
+    assert not S.flat(low, S.FLAT * 4.0).any()
+
+
+def test_the_database_is_free_while_the_map_is_learned(cfg, monkeypatch):
+    eng = make(cfg, monkeypatch)
+    learn, seen = S.learn, []
+
+    def slow(*a):
+        c = sqlite3.connect(eng.db_path, timeout=0)
+        c.execute("insert into ext values(1, 'x', 1, 0, 0, 0)")
+        c.commit()
+        seen.append(c.execute('select count(*) from actual').fetchone()[0])
+        return learn(*a)
+    monkeypatch.setattr(S, 'learn', slow)
+    assert eng.learn() == 0 and seen[0] > 1000 and S.load(eng.map_path, NOW)
 
 
 def test_new_array_keeps_its_normal_forecast(cfg, monkeypatch):
@@ -182,7 +218,7 @@ def test_south_of_the_equator(cfg, monkeypatch):
     assert eng.learn() == 0
     assert error(eng) < 6
     e = S.load(eng.map_path, NOW)['arrays']['south']
-    a, b = S.transmission(e, [359.9, 0.1], [50, 50])
+    a, b = S.transmission(e, [359.9, 0.1], [50, 50])[0]
     assert a == pytest.approx(b, abs=0.01)
 
 
