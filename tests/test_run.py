@@ -36,6 +36,7 @@ def test_cold_start_run_publishes(eng):
     assert eng.run() == 0                                    # learn fails (no history), run still publishes uncalibrated
     st, at = eng.ha.states['sensor.pv_forecast_today']
     assert st > 0 and at['models_ok'] == 3 and at['quantiles_fallback'] is True
+    assert 'daily' not in at
     assert at['p10'] < st < at['p90']
     det = at['detailedForecast']
     assert len(det) == 2 * (24 + 25 + 24)
@@ -198,3 +199,19 @@ def test_published_attributes_size(eng):
     size = len(json.dumps(eng.ha.states['sensor.pv_forecast_today'][1]))
     print('attributes bytes', size)
     assert size > 16384      # documented in the README: exclude from the recorder
+
+
+def test_poll_mode_runs_without_ha_token(eng, monkeypatch):
+    eng.cfg.ha_mode = 'poll'
+    eng._ha = None
+    monkeypatch.delenv('HA_TOKEN', raising=False)
+    assert eng.run() == 0
+    data = json.loads(eng.ha.forecast.read_bytes())
+    assert data['today']['attributes']['detailedForecast'][0]['period_start'] == '2026-10-24T00:00:00+02:00'
+    assert data['tomorrow']['state'] > 0
+    daily = data['today']['attributes']['daily']
+    assert set(daily) == {'2026-10-24', '2026-10-25', '2026-10-26'}  # local dates across the 25-hour day
+    for day, key in [('2026-10-24', 'today'), ('2026-10-25', 'tomorrow')]:
+        attrs = data[key]['attributes']
+        assert daily[day] == {'p10': attrs['p10'], 'p50': data[key]['state'], 'p90': attrs['p90']}
+    assert daily['2026-10-26']['p50'] == data['tomorrow']['attributes']['day_after_tomorrow_p50']

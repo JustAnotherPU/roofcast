@@ -49,6 +49,8 @@ def main(argv=None) -> int:
         return selftest()
     try:
         cfg = load(a.config)
+        if a.cmd == 'check' and cfg.ha_mode == 'poll':
+            cfg.poll_token()
     except ConfigError as e:
         print('config error:', e, file=sys.stderr)
         return 2

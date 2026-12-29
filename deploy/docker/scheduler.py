@@ -3,7 +3,8 @@
 run every 15 min (:07 :22 :37 :52), learn at 01:30 UTC with up to 3 retries 20 min apart,
 knmi at :12 :27 :42 :57 if knmi.enabled. On start, learn first when calibration.json is
 missing or older than a day, so the first runs are not archived uncalibrated.
-With arguments, it runs that one roofcast command and exits.
+Poll mode starts the listener first, waits up to 30 minutes for PV if uncalibrated
+and runs immediately with a usable calibration. With arguments, run one command and exit.
 """
 import datetime as dt
 import os
@@ -39,6 +40,10 @@ def main():
     except ConfigError as e:
         sys.exit(f'config error: {e}')
     cal = cfg.path('calibration.json')
+    calibrated = os.path.exists(cal)
+    if cfg.ha_mode == 'poll':
+        from roofcast.poll import serve
+        calibrated = serve(cfg)
     retry_at, retries_left = None, 0
 
     def learn(first):
@@ -47,8 +52,10 @@ def main():
         ok = roofcast('learn') == 0
         retry_at = None if ok or retries_left <= 0 else time.time() + RETRY_S
 
-    if not os.path.exists(cal) or time.time() - os.path.getmtime(cal) > 86400:
+    if not calibrated or time.time() - os.path.getmtime(cal) > 86400:
         learn(first=True)
+    if cfg.ha_mode == 'poll' and (calibrated or retry_at is None):
+        roofcast('run')
     while True:
         # shortcut: one job at a time, so a slot that falls inside a long learn is skipped (next one is 15 min later)
         time.sleep(60 - time.time() % 60 + 1)
