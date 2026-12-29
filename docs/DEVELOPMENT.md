@@ -17,7 +17,7 @@ CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Pyt
 
 | Path | What it holds |
 | --- | --- |
-| `src/roofcast/` | The engine and the `roofcast` command (`cli.py`, `config.py`, `engine.py`, `ha.py`, `horizon.py`, `knmi.py`) |
+| `src/roofcast/` | The engine and the `roofcast` command (`cli.py`, `config.py`, `engine.py`, `ha.py`, `horizon.py`, `shadowmap.py`, `knmi.py`) |
 | `src/roofcast/poll.py` | HTTP listener, hourly statistics store and forecast snapshots for Docker polling |
 | `tests/` | The offline test suite |
 | `roofcast.example.yaml` | The example config, with comments |

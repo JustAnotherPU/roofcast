@@ -14,6 +14,7 @@ dependencies = [
     "pandas>=2.3",
     "pvlib>=0.16",
     "requests>=2.31",
+    "scipy>=1.12",
     "pyyaml>=6.0",
     "websocket-client>=1.7",
 ]

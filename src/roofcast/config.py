@@ -67,6 +67,8 @@ class Config:
     new_array_min_hours: int = 6
     new_array_level_only_hours: int = 150
     horizon_mask: bool = True
+    shadow_map: bool = False
+    shadow_map_publish: bool = False
     knmi_enabled: bool = False
     knmi_key_env: str = 'KNMI_API_KEY'
     knmi_max_age_s: int = 3600
@@ -177,6 +179,9 @@ def parse(raw: dict) -> Config:
     cmp_ = raw.get('compare') or {}
     new = raw.get('new_array') or {}
     knmi = raw.get('knmi') or {}
+    smap = raw.get('shadow_map') or {}
+    if not isinstance(smap, dict) or not all(isinstance(smap.get(k, False), bool) for k in ('enabled', 'publish')):
+        raise ConfigError('shadow_map takes "enabled" and "publish", each true or false')
     if bool(cur.get('battery_soc_entity')) != bool(cur.get('grid_power_entity')):
         raise ConfigError('curtailment needs both battery_soc_entity and grid_power_entity (or neither)')
     models = raw.get('models') or list(DEFAULT_MODELS)
@@ -227,6 +232,8 @@ def parse(raw: dict) -> Config:
         new_array_min_hours=int(_num(new, 'min_hours', 'new_array', 0, default=6)),
         new_array_level_only_hours=int(_num(new, 'level_only_hours', 'new_array', 0, default=150)),
         horizon_mask=bool(raw.get('horizon_mask', True)),
+        shadow_map=smap.get('enabled', False),
+        shadow_map_publish=smap.get('publish', False),
         knmi_enabled=bool(knmi.get('enabled', False)),
         knmi_key_env=str(knmi.get('api_key_env', 'KNMI_API_KEY')),
         knmi_max_age_s=int(_num(knmi, 'max_age_s', 'knmi', 600, default=3600)),
