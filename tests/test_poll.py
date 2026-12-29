@@ -1,6 +1,7 @@
 import datetime as dt
 import io
 import json
+import socket
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import Mock
@@ -20,6 +21,8 @@ from conftest import ROOT, clear_sky_weather
 @pytest.fixture
 def store(cfg, monkeypatch):
     cfg.ha_mode = 'poll'
+    cfg.poll_token_env = 'POLL_SECRET'
+    monkeypatch.setenv('POLL_SECRET', 'secret')
     monkeypatch.delenv('HA_TOKEN', raising=False)
     return Engine(cfg).ha
 
@@ -54,7 +57,7 @@ def test_complete_forecast_only(store):
         'tomorrow': {'state': 2, 'attributes': {}}}
 
 
-def request(store, method, path, body=b'', mime='application/json', size=None, auth=None):
+def request(store, method, path, body=b'', mime='application/json', size=None, auth='Bearer secret'):
     authorization = f'Authorization: {auth}\r\n' if auth else ''
 
     class Connection:
@@ -141,18 +144,53 @@ def test_invalid_row_rejects_whole_batch(store, bad):
     assert not store.statistics(list(store.pv), '2020-01-01T00:00:00Z')
 
 
-def test_optional_bearer_token_protects_both_routes(store, monkeypatch):
-    store.cfg.poll_token_env = 'POLL_SECRET'
-    monkeypatch.delenv('POLL_SECRET', raising=False)
-    with pytest.raises(ConfigError):
+def test_listener_requires_a_token_even_with_a_manually_built_config(store):
+    store.cfg.poll_token_env = None
+    with pytest.raises(ConfigError, match='poll_token'):
         handler(store)
-    monkeypatch.setenv('POLL_SECRET', 'secret')
+
+
+def test_bearer_token_protects_both_routes(store):
     for auth in (None, 'Bearer wrong', 'Basic secret'):
         assert request(store, 'GET', '/forecast', auth=auth)[0] == 401
         assert request(store, 'POST', '/statistics', json.dumps(observation()).encode(), auth=auth)[0] == 401
     assert not store.statistics(list(store.pv), '2020-01-01T00:00:00Z')
     assert request(store, 'GET', '/forecast', auth='Bearer secret')[0] == 503
     assert request(store, 'POST', '/statistics', json.dumps(observation()).encode(), auth='Bearer secret')[0] == 200
+
+
+def test_forecast_does_not_wait_for_another_connection(store):
+    """Exercise the listener offline, without binding a port or making a network connection."""
+    store.set_state(store.cfg.sensor_today, 10, {})
+    store.set_state(store.cfg.sensor_tomorrow, 20, {})
+    with poll.ThreadingHTTPServer(('127.0.0.1', 0), handler(store), bind_and_activate=False) as server:
+        idle, first = socket.socketpair()
+        client, second = socket.socketpair()
+        with idle, client:
+            server.process_request(first, ('127.0.0.1', 1))
+            server.process_request(second, ('127.0.0.1', 2))
+            client.settimeout(2)
+            client.sendall(b'GET /forecast HTTP/1.0\r\nAuthorization: Bearer secret\r\n\r\n')
+            with client.makefile('rb') as response:
+                assert response.read().split()[1] == b'200'
+
+
+def test_busy_statistics_store_preserves_snapshot_and_defers_backfill(store, monkeypatch):
+    busy = Mock(side_effect=poll.sqlite3.OperationalError('database is locked'))
+    monkeypatch.setattr(store, 'has_recent_pv', busy)
+    status, body = request(store, 'GET', '/forecast')
+    assert status == 503 and json.loads(body)['needs_history'] is False
+    store.set_state(store.cfg.sensor_today, 10, {})
+    store.set_state(store.cfg.sensor_tomorrow, 20, {})
+    status, body = request(store, 'GET', '/forecast')
+    assert status == 200 and json.loads(body) == {**json.loads(store.forecast.read_bytes()), 'needs_history': False}
+
+
+def test_busy_statistics_store_returns_service_unavailable(store, monkeypatch):
+    monkeypatch.setattr(store, 'ingest', Mock(side_effect=poll.sqlite3.OperationalError('database is locked')))
+    status, body = request(store, 'POST', '/statistics', json.dumps(observation()).encode())
+    assert status == 503
+    assert b'database is locked' not in body
 
 
 @pytest.mark.parametrize('operation', ['fsync', 'replace'])
@@ -202,7 +240,7 @@ def test_posted_measurements_calibrate_and_publish_across_runs(store, monkeypatc
 @pytest.fixture
 def poll_config():
     raw = yaml.safe_load(Path(ROOT, 'roofcast.example.yaml').read_text())
-    raw['home_assistant'] = {'mode': 'poll'}
+    raw['home_assistant'] = {'mode': 'poll', 'poll_token_env': 'POLL_SECRET'}
     return raw
 
 
@@ -211,6 +249,7 @@ def poll_config():
     ({'compare': {'solcast_entities': ['sensor.other']}}, 'poll mode'),
     ({'publish': {'today': 'sensor.same', 'tomorrow': 'sensor.same'}}, 'distinct'),
     ({'home_assistant': {'mode': 'typo'}}, 'home_assistant.mode'),
+    ({'home_assistant': {'mode': 'poll'}}, 'poll_token_env.*poll_token_file'),
     ({'home_assistant': {'mode': 'poll', 'poll_token_env': ''}}, 'poll_token_env'),
     ({'home_assistant': {'mode': 'poll', 'poll_token_file': None}}, 'poll_token_file'),
     ({'home_assistant': {'mode': 'poll', 'poll_token_file': 'token', 'poll_token_env': 'TOKEN'}}, 'either'),
@@ -221,11 +260,12 @@ def test_invalid_poll_config(poll_config, section, message):
 
 
 def test_check_requires_only_the_configured_poll_token(poll_config, tmp_path, monkeypatch):
-    poll_config['home_assistant']['poll_token_env'] = 'POLL_SECRET'
     config = tmp_path / 'config.yaml'
     config.write_text(yaml.safe_dump(poll_config))
     monkeypatch.delenv('HA_TOKEN', raising=False)
     monkeypatch.delenv('POLL_SECRET', raising=False)
+    assert cli.main(['-c', str(config), 'check']) == 2
+    monkeypatch.setenv('POLL_SECRET', '   ')
     assert cli.main(['-c', str(config), 'check']) == 2
     monkeypatch.setenv('POLL_SECRET', 'secret')
     assert cli.main(['-c', str(config), 'check']) == 0
@@ -233,7 +273,7 @@ def test_check_requires_only_the_configured_poll_token(poll_config, tmp_path, mo
 
 def test_mounted_secret_fails_closed(poll_config, tmp_path):
     secret = tmp_path / 'token'
-    poll_config['home_assistant']['poll_token_file'] = str(secret)
+    poll_config['home_assistant'] = {'mode': 'poll', 'poll_token_file': str(secret)}
     cfg = parse(poll_config)
     with pytest.raises(ConfigError):
         cfg.poll_token()

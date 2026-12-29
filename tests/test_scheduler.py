@@ -51,8 +51,10 @@ def test_scheduler_startup(cfg, monkeypatch, mode, calibration, learn_status, ex
         upload(1)
 
     if mode == 'poll':
+        cfg.poll_token_env = 'POLL_SECRET'
+        monkeypatch.setenv('POLL_SECRET', 'secret')
         upload(7)  # an older batch alone must not trigger the first learn
-    monkeypatch.setattr(poll, 'HTTPServer', Mock())
+    monkeypatch.setattr(poll, 'ThreadingHTTPServer', Mock())
     monkeypatch.setattr(poll, 'threading', Mock())
     poll.threading.Thread.return_value.start.side_effect = lambda: calls.append('listen')
     monkeypatch.setattr(poll, 'time', Mock(sleep=wait))
@@ -64,10 +66,14 @@ def test_scheduler_startup(cfg, monkeypatch, mode, calibration, learn_status, ex
     with pytest.raises(StopIteration):
         scheduler.main()
     assert calls == expected.split()
+    assert poll.ThreadingHTTPServer.call_count == (1 if mode == 'poll' else 0)
 
 
 def test_cold_start_without_recent_pv_is_bounded(cfg, monkeypatch, capsys):
-    monkeypatch.setattr(poll, 'HTTPServer', Mock())
+    cfg.ha_mode = 'poll'
+    cfg.poll_token_env = 'POLL_SECRET'
+    monkeypatch.setenv('POLL_SECRET', 'secret')
+    monkeypatch.setattr(poll, 'ThreadingHTTPServer', Mock())
     monkeypatch.setattr(poll, 'threading', Mock())
     monkeypatch.setattr(poll, 'time', Mock())
     monkeypatch.setattr(poll.PollStore, 'has_recent_pv', lambda self: False)

@@ -10,9 +10,21 @@ from jinja2.nativetypes import NativeEnvironment
 
 from conftest import ROOT
 
-TEMPLATE = yaml.safe_load(Path(ROOT, 'ha/poll.yaml').read_text())['template'][0]
+
+class HALoader(yaml.SafeLoader):
+    pass
+
+
+HALoader.add_constructor('!secret', lambda loader, node: ('!secret', loader.construct_scalar(node)))
+PACKAGE = yaml.load(Path(ROOT, 'ha/poll.yaml').read_text(), Loader=HALoader)
+TEMPLATE = PACKAGE['template'][0]
 ENV = NativeEnvironment(undefined=StrictUndefined)
 FULL = range(150, -1, -15)
+
+
+@pytest.mark.parametrize('command', ['roofcast_forecast', 'roofcast_statistics'])
+def test_both_endpoints_use_the_poll_secret(command):
+    assert PACKAGE['rest_command'][command]['headers']['Authorization'] == ('!secret', 'roofcast_auth')
 
 
 def render(expr, ctx):

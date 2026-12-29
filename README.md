@@ -48,7 +48,7 @@ How each part works: [docs/GUIDE.md](docs/GUIDE.md#how-it-works).
 
 - Python 3.11 or newer. There is no PyPI package: install from a clone of this repository.
 - Home Assistant, with one power sensor (W or kW, `state_class: measurement`) per array. Energy sensors (kWh) do not work.
-- Direct publishing uses a long-lived access token from an HA administrator in `HA_TOKEN` (the add-on uses the Supervisor). [Docker polling](docs/GUIDE.md#docker-polling) works without giving RoofCast a Home Assistant token.
+- Direct publishing uses a long-lived access token from an HA administrator in `HA_TOKEN` (the add-on uses the Supervisor). [Docker polling](docs/GUIDE.md#docker-polling) requires a separate bearer token for the RoofCast listener. RoofCast needs no Home Assistant token in this mode.
 - For the optional KNMI nowcast: eccodes and a free API key from the KNMI Data Platform.
 
 ### Outside Europe
@@ -58,7 +58,7 @@ The default models suit Europe. Elsewhere, drop `knmi_harmonie_arome_europe` and
 ## Install
 
 1. As a Home Assistant add-on (Home Assistant OS): add `https://github.com/JustAnotherPU/roofcast` as an add-on repository (Settings > Add-ons > Add-on store > Repositories), install RoofCast and follow its Documentation tab. No token needed. The KNMI nowcast is not included in the add-on.
-2. Build the Docker image and choose [polling](docs/GUIDE.md#docker-polling) or direct publishing with a token. It runs `run` every 15 minutes and `learn` at 01:30 UTC.
+2. Build the Docker image and choose [polling](docs/GUIDE.md#docker-polling) or direct publishing. It runs `run` every 15 minutes and `learn` at 01:30 UTC.
 3. With systemd: install into a venv and enable `roofcast-run.timer` and `roofcast-learn.timer`.
 
 Full commands, and how to try it next to your current forecast: [guide](docs/GUIDE.md#install).

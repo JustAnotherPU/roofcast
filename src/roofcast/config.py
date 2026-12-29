@@ -94,7 +94,7 @@ class Config:
             raise ConfigError(f'environment variable {self.ha_token_env} is empty (Home Assistant long-lived token)')
         return tok
 
-    def poll_token(self) -> str | None:
+    def poll_token(self) -> str:
         if self.poll_token_file is not None:
             try:
                 token = Path(self.poll_token_file).read_text(encoding='ascii').strip()
@@ -103,7 +103,7 @@ class Config:
         elif self.poll_token_env is not None:
             token = os.environ.get(self.poll_token_env, '').strip()
         else:
-            return None
+            raise ConfigError('no poll_token_env or poll_token_file configured')
         if not token or not token.isascii() or not token.isprintable() or ' ' in token:
             raise ConfigError('poll authentication needs a non-empty ASCII bearer token without spaces')
         return token
@@ -190,6 +190,8 @@ def parse(raw: dict) -> Config:
     mode = ha.get('mode', 'push')
     if mode not in ('push', 'poll'):
         raise ConfigError('home_assistant.mode must be push or poll')
+    if mode == 'poll' and 'poll_token_env' not in ha and 'poll_token_file' not in ha:
+        raise ConfigError('poll mode requires home_assistant.poll_token_env or home_assistant.poll_token_file')
     if 'poll_token_env' in ha and (not isinstance(ha['poll_token_env'], str) or not ha['poll_token_env'].isidentifier()):
         raise ConfigError('home_assistant.poll_token_env must name an environment variable')
     if 'poll_token_file' in ha:

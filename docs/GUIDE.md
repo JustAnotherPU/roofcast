@@ -70,7 +70,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now roofcast-run.timer roofcast-learn.timer
 ```
 
-With the systemd units, set `data_dir: /var/lib/roofcast` in the config.
+With the systemd units, set `data_dir: /var/lib/roofcast` and keep `home_assistant.mode: push`. The timers do not start the [Docker polling](#docker-polling) listener.
 
 Check the config, then do a first calibration and a first run by hand:
 
@@ -128,11 +128,25 @@ To try it without touching what EMHASS uses, publish under other names (`publish
 With `home_assistant.mode: poll`, Home Assistant (HA) sends hourly means for calibration and fetches forecasts. RoofCast makes no calls to HA and needs no HA token. Only the Docker scheduler runs the listener. Direct publishing (`push`) remains the default.
 
 1. Use [HA 2025.6](https://www.home-assistant.io/blog/2025/06/11/release-20256/) or newer for `recorder.get_statistics`. Build the image as above. Set `data_dir: /data` and change `mode` to `poll` under `home_assistant`. Disable `knmi.enabled` and leave `compare` empty. Both need extra reads from HA.
-2. Choose a private network below. The listener binds to `0.0.0.0:8080` in the container. **Never run RoofCast with `--network host` or expose this port to the LAN or internet.** By default anyone who can reach it can read forecasts and overwrite measurements.
+2. Configure a separate bearer token and start the container on a private network as shown below. Both endpoints require the token.
 3. Merge [ha/poll.yaml](../ha/poll.yaml) into HA's `configuration.yaml`, keeping one `rest_command` and one `template` section. Match the time zone, `history_days` (default 150), every `actual_entity` and both curtailment IDs if used. Check the configuration, then reload REST commands and template entities or restart HA.
 4. Fire `roofcast_refresh` in Developer tools > Events or wait for the next poll. Without a saved calibration the scheduler waits up to 30 minutes for recent PV data, then tries to learn from the available history. If learning fails, scheduled runs can publish uncalibrated forecasts. Check the container logs and look for `sensor.roofcast_today` and `sensor.roofcast_tomorrow` under Entities.
 
 #### Network and access
+
+Set exactly one of `home_assistant.poll_token_file` or `home_assistant.poll_token_env`. Startup requires a non-empty token of printable ASCII characters without spaces.
+
+For the read-only `/config` mount below, set `poll_token_file: /config/poll_token` under `home_assistant`. Generate the file once as uid 1000. If you use another account, run `sudo chown 1000 config/poll_token` afterwards so the container user can read it.
+
+```sh
+(set -C && umask 077 && openssl rand -hex 32 > config/poll_token)
+```
+
+Alternatively, set `poll_token_env: ROOFCAST_POLL_TOKEN` and pass the token in that environment variable with `--env-file` when starting the container.
+
+Store the full header value in HA's `secrets.yaml` as `roofcast_auth: "Bearer <same token>"`. Both [REST commands](../ha/poll.yaml) use `!secret roofcast_auth`. The file or environment variable on the RoofCast side holds just the token.
+
+The listener binds to `0.0.0.0:8080` inside the container. HTTP carries the token in clear text. **Never run RoofCast with `--network host` or expose this port to the LAN or internet.**
 
 If HA runs directly on the Docker host or uses its host network, publish to loopback with [Docker Engine 28 or newer](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Older versions could expose loopback ports to other machines on the same network.
 
@@ -144,15 +158,6 @@ docker logs -f roofcast
 ```
 
 If HA runs on a Docker bridge, put both containers on a dedicated bridge, omit `-p`, and replace `http://127.0.0.1:8124` with `http://roofcast:8080` in both REST commands.
-
-For optional authentication, generate a separate random ASCII token (e.g. `openssl rand -hex 32`). Set `home_assistant.poll_token_file` to a mounted file containing only the token, or set `home_assistant.poll_token_env` to the name of a container environment variable containing it. If configured, a missing or empty token prevents startup. Store the complete header value in HA's `secrets.yaml` as `roofcast_auth: "Bearer <same token>"`. Add the following header alongside `url` in **both** [REST commands](https://www.home-assistant.io/integrations/rest_command/).
-
-```yaml
-headers:
-  Authorization: !secret roofcast_auth
-```
-
-For example, set `poll_token_file: /run/secrets/poll_token` under `home_assistant` and add `-v "$PWD/poll_token:/run/secrets/poll_token:ro"` before the image name in `docker run`. Keep the file readable by uid 1000 only. Check the authentication status in the startup log. Keep the network private even with authentication. HTTP carries the token in clear text.
 
 #### How HA updates the sensors
 

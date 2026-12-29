@@ -36,8 +36,9 @@ home_assistant:
   mode: push                # or poll (Docker scheduler only, see ha/poll.yaml and docs/GUIDE.md)
   url: http://homeassistant.local:8123
   token_env: HA_TOKEN       # push reads the HA long-lived token from this environment variable
-  # poll_token_env: ROOFCAST_POLL_TOKEN  # optional separate bearer token for both poll endpoints
-  # poll_token_file: /run/secrets/poll_token  # use a mounted file instead of poll_token_env
+  # Poll requires a separate bearer token for both endpoints. Choose exactly one source.
+  # poll_token_file: /config/poll_token  # mounted file containing only the token
+  # poll_token_env: ROOFCAST_POLL_TOKEN  # name of the container environment variable
 
 # HA entity IDs for push. In poll mode the template in ha/poll.yaml names the sensors.
 publish:

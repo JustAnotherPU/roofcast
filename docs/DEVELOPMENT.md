@@ -29,4 +29,4 @@ CI ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs on Pyt
 | `ha/poll.yaml` | Home Assistant REST commands and trigger-based template sensors for polling |
 | `ha/pv_forecast.yaml` | Example Home Assistant package (forecast switch, freshness sensor, EMHASS REST command) |
 
-The optional extras in `pyproject.toml` are `knmi` (eccodes) and `test` (pytest).
+The optional extras in `pyproject.toml` are `knmi` (eccodes) and `test` (pytest and Jinja2).

@@ -2,9 +2,13 @@
 rest_command:
   roofcast_forecast:
     url: http://127.0.0.1:8124/forecast
+    headers:
+      Authorization: !secret roofcast_auth
     timeout: 5
   roofcast_statistics:
     url: http://127.0.0.1:8124/statistics
+    headers:
+      Authorization: !secret roofcast_auth
     method: post
     content_type: application/json
     payload: "{{ measurements | to_json }}"

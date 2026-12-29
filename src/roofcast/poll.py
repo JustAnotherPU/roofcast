@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from contextlib import closing
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pandas as pd
@@ -81,9 +81,13 @@ class PollStore:
                     result[entity] = pd.Series(values, index=pd.to_datetime(hours, unit='s', utc=True), dtype=float)
         return result
 
-    def has_recent_pv(self) -> bool:
-        start = pd.Timestamp.now(tz='UTC') - pd.Timedelta(days=2)
-        return bool(self.statistics(sorted(self.pv), start.isoformat()))
+    def has_recent_pv(self, *, timeout: float = 5) -> bool:
+        start = dt.datetime.now(dt.timezone.utc).timestamp() - 2 * 86400
+        placeholders = ','.join('?' for _ in self.pv)
+        with closing(sqlite3.connect(self.db, timeout=timeout)) as db:
+            row = db.execute(f'select 1 from means where entity in ({placeholders}) and hour >= ? limit 1',
+                             (*self.pv, start)).fetchone()
+        return row is not None
 
     def set_state(self, entity: str, state, attrs: dict) -> None:
         entry = {'state': state, 'attributes': attrs}
@@ -113,8 +117,6 @@ def handler(store):
         timeout = 10
 
         def authorized(self):
-            if token is None:
-                return True
             supplied = self.headers.get('Authorization', '')
             if supplied.isascii() and hmac.compare_digest(supplied, f'Bearer {token}'):
                 return True
@@ -139,13 +141,19 @@ def handler(store):
             if store.waiting_for_pv:
                 # A partially restored data directory may still contain an old forecast.
                 return self.reply(503, b'{"error":"waiting for PV measurements","needs_history":true}')
+            # Keep the snapshot readable within HA's five-second timeout during a concurrent upload.
+            try:
+                needs_history = not store.has_recent_pv(timeout=1)
+            except sqlite3.OperationalError as e:
+                self.log_error('cannot check statistics: %s', e)
+                needs_history = False  # Defer the backfill decision to the next poll.
             try:
                 data = json.loads(store.forecast.read_bytes())
             except (FileNotFoundError, ValueError):
-                body = {'error': 'waiting for first forecast', 'needs_history': not store.has_recent_pv()}
+                body = {'error': 'waiting for first forecast', 'needs_history': needs_history}
                 return self.reply(503, json.dumps(body).encode())
             # A saved calibration and forecast can outlive statistics.db.
-            data['needs_history'] = not store.has_recent_pv()
+            data['needs_history'] = needs_history
             self.reply(200, json.dumps(data).encode())
 
         def do_POST(self):
@@ -163,6 +171,9 @@ def handler(store):
             except InvalidStatistics as e:
                 self.log_error('rejected /statistics: %s', e)
                 return self.reply(400, json.dumps({'error': str(e)}).encode())
+            except sqlite3.OperationalError as e:
+                self.log_error('cannot store /statistics: %s', e)
+                return self.reply(503, b'{"error":"statistics store unavailable"}')
             except (ValueError, OverflowError, RecursionError):
                 self.log_error('rejected /statistics: invalid JSON, length or number')
                 return self.reply(400, b'{"error":"invalid hourly statistics"}')
@@ -177,10 +188,9 @@ def serve(cfg: Config) -> bool:
     store = PollStore(cfg)
     calibrated = Engine(cfg).load_cal() is not None
     store.waiting_for_pv = not calibrated
-    server = HTTPServer(('0.0.0.0', 8080), handler(store))
+    server = ThreadingHTTPServer(('0.0.0.0', 8080), handler(store))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    auth = 'bearer token' if cfg.poll_token_env or cfg.poll_token_file else 'disabled (private network only)'
-    print(f'poll mode: listening on port 8080, authentication: {auth}', flush=True)
+    print('poll mode: listening on port 8080, authentication: bearer token', flush=True)
     if calibrated:
         return True
     print('waiting for recent PV measurements before the first calibration', flush=True)
